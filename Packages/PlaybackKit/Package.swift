@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "PlaybackKit",
-    platforms: [.iOS("27.0")],
+    platforms: [.iOS("26.1")],
     products: [
         .library(name: "PlaybackKit", targets: ["PlaybackKit"]),
     ],

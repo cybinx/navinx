@@ -1,4 +1,3 @@
-import AppIntents
 import SharedKit
 import SwiftUI
 import WidgetKit
@@ -17,9 +16,4 @@ struct NavinxWidgetsBundle: WidgetBundle {
         PlayFavoritesControl()
         SearchControl()
     }
-}
-
-/// `SharedKit`'s intents and playlist entity, in the extension's own App Intents metadata.
-struct NavinxWidgetsIntents: AppIntentsPackage {
-    static var includedPackages: [any AppIntentsPackage.Type] { [SharedKitIntents.self] }
 }

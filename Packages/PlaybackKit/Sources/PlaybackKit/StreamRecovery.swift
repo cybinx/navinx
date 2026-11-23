@@ -57,6 +57,11 @@ struct StreamRecovery {
         return plan
     }
 
+    /// How long the waiting reload may still wait (seconds), past which it's given up; nil when none waits.
+    func timeLeft(now: Date) -> TimeInterval? {
+        plan.map { Self.waitLimit - now.timeIntervalSince($0.failedAt) }
+    }
+
     mutating func callOff() {
         plan = nil
     }

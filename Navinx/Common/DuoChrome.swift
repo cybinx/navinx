@@ -58,9 +58,6 @@ final class DuoChrome {
     private var turn = 0
     private var lastOffset: CGFloat = 0
     private var downRun: CGFloat = 0
-    /// Settings or Add Server is open, with no mini-player to fold: their scrolling is ignored, or the
-    /// page under them would come back to a folded circle nothing unfolds.
-    var ignoresScrolling = false
     private let gate: ChromeGate
 
     init(gate: ChromeGate = .shared) {
@@ -78,7 +75,6 @@ final class DuoChrome {
 
     /// A page's vertical scroll offset, 0 at its top. A page that can't scroll reports 0.
     func scrolled(to offset: CGFloat) {
-        guard !ignoresScrolling else { return }
         defer { lastOffset = offset }
         if offset <= 1 {
             unfold()
@@ -325,7 +321,7 @@ struct DuoFoldedPlayerBar: View {
     @Environment(DuoChrome.self) private var chrome
     @Environment(\.sideInsets) private var sideInsets
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// Settings or Add Server is open (C30 bugs 3, 4), or now playing is beside the app (bug 17).
+    /// Now playing is beside the app (C30 bug 17). (Settings covers it, being pushed over the tabs, C78.)
     var isHidden = false
 
     private var isLandscape: Bool { verticalSizeClass == .compact }

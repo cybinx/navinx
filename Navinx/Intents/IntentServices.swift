@@ -31,6 +31,13 @@ final class IntentServices: IntentActions {
                 from: now, to: now, windowless: true, account: account, player: player, downloads: downloads
             )
         }
+        // Every later change too while no window is connected (the check's D6): a sign-in that finishes
+        // after the request, or offline mode's reconnect, reaches the player and the downloads.
+        readiness.applyChange = { old, new in
+            PlaybackConnection.apply(
+                from: old, to: new, windowless: true, account: account, player: player, downloads: downloads
+            )
+        }
     }
 
     /// Makes these the app's, for intents (`@Dependency`) and the scene delegate.
@@ -51,13 +58,26 @@ final class IntentServices: IntentActions {
     /// plays them. A server out of reach plays what's downloaded, in offline mode (D146).
     func play(_ request: Request) async throws(Answer) {
         var isOnline: Bool
+        /// Out of reach: the downloaded songs, found before going offline (the check's D3).
+        var found: [Song]?
         switch await readiness.ensureReady() {
         case .online: isOnline = true
         case .offline: isOnline = false
         case .locked: throw .locked
         case .signedOut: throw .signIn
         case .unreachable(let canGoOffline):
-            guard canGoOffline, readiness.goOffline() == .offline else { throw .unreachable }
+            guard canGoOffline else { throw .unreachable }
+            // Offline mode only with something there to play (the check's D3): the app isn't left offline,
+            // with its banner, for a request that can't play anyway. Favourites are the server's list.
+            if Self.looksOffline(for: request) {
+                loadDownloads()
+                let downloaded = try await songs(for: request, client: nil)
+                guard Self.goesOffline(for: request, downloaded: downloaded) else { throw .unreachable }
+                found = downloaded
+            } else if !Self.goesOffline(for: request, downloaded: []) {
+                throw .unreachable
+            }
+            guard readiness.goOffline() == .offline else { throw .unreachable }
             isOnline = false
         }
         if request == .resume {
@@ -65,7 +85,12 @@ final class IntentServices: IntentActions {
             return
         }
         let client = isOnline ? account.client : nil
-        let songs = try await songs(for: request, client: client)
+        let songs: [Song]
+        if let found {
+            songs = found
+        } else {
+            songs = try await self.songs(for: request, client: client)
+        }
         guard !songs.isEmpty else { throw client == nil ? .notDownloaded : .nothingToPlay }
         switch request {
         case .album(_, let shuffle), .artist(_, let shuffle), .playlist(_, let shuffle), .favorites(let shuffle):
@@ -73,6 +98,33 @@ final class IntentServices: IntentActions {
         case .library, .resume:
             player.playShuffled(songs)
         }
+    }
+
+    /// The check's D3: whether a request with the server out of reach looks through the downloads before
+    /// going offline (Resume plays what's in the player; favourites are the server's list).
+    nonisolated static func looksOffline(for request: Request) -> Bool {
+        switch request {
+        case .album, .artist, .playlist, .library: true
+        case .favorites, .resume: false
+        }
+    }
+
+    /// The check's D3: whether a request with the server out of reach goes to offline mode: Resume always
+    /// (as before), favourites never (they answer "unreachable"), the rest only when `downloaded` (its
+    /// songs among the downloads) has some.
+    nonisolated static func goesOffline(for request: Request, downloaded: [Song]) -> Bool {
+        switch request {
+        case .resume: true
+        case .favorites: false
+        case .album, .artist, .playlist, .library: !downloaded.isEmpty
+        }
+    }
+
+    /// The downloads of the account signed in, loaded if nothing has loaded them yet (a request with no
+    /// window, before any connection was applied), without changing how they run.
+    func loadDownloads() {
+        guard let profileID = account.active?.id.uuidString, downloads.profileID != profileID else { return }
+        downloads.activate(profileID: profileID, client: nil, catchesUp: false)
     }
 
     /// The player's song, once it has one: right after a sign-in the kept song may still be on its way.

@@ -1,3 +1,4 @@
+import ImportKit
 import SubsonicKit
 import SwiftUI
 
@@ -6,57 +7,24 @@ enum LibraryRoute: Hashable {
     case album(Album), artist(Artist), playlist(Playlist)
     case favorites, downloads, addServer, settings
     case history, latestReleases, playlistDownloads
+    /// The import (C75): its ways in, Apple Music's page, what a reading found, and what it couldn't find.
+    case importMusic, importAppleMusic, importResult(ImportedLibrary), missingMusic
+    /// The import's Spotify sign-in: the own-key page and the reading.
+    case importSpotify(SpotifyImportRoute)
 }
 
-extension LibraryRoute {
-    /// Settings and Add Server stand on their own, with neither the tab bar nor the mini-player, as a
-    /// system settings page does (C30 bugs 3, 4); so does every page pushed above them (Settings → Storage →
-    /// a playlist's downloads). Both come back on leaving.
-    var hidesTabChrome: Bool { self == .settings || self == .addServer }
-}
-
-extension [LibraryRoute] {
-    /// Whether a stack has Settings or Add Server on it, so the tab bar and the mini-player are away.
-    var hidesTabChrome: Bool { contains(where: \.hidesTabChrome) }
-
-    /// Whether the page for `route` stands at or above Settings or Add Server in this stack.
-    func hidesTabChrome(at route: LibraryRoute) -> Bool {
-        guard let index = lastIndex(of: route) else { return route.hidesTabChrome || hidesTabChrome }
-        return self[...index].contains(where: \.hidesTabChrome)
-    }
-
-    /// Whether the page under the one for `route` hides the chrome too (C65: Storage over Settings).
-    func hidesTabChrome(below route: LibraryRoute) -> Bool {
-        guard let index = lastIndex(of: route) else { return hidesTabChrome }
-        return self[..<index].contains(where: \.hidesTabChrome)
-    }
-}
-
-/// The page for a route, in whichever tab's stack it was pushed.
+/// The page for a route: in whichever tab's stack it was pushed, or over the tabs (Settings and the pages
+/// that belong to it, C78).
 struct RouteDestination: View {
     let route: LibraryRoute
-    @Binding var path: [LibraryRoute]
-    /// Read once, when the page is pushed, so a page on its way out keeps its own answer while the stack
-    /// under it has already changed.
-    @State private var hidesTabBar: Bool
-    /// The page under it shows the tab bar: a swipe back brings the bar with the finger (C65).
-    @State private var belowShowsTabBar: Bool
-
-    init(route: LibraryRoute, path: Binding<[LibraryRoute]>) {
-        self.route = route
-        _path = path
-        _hidesTabBar = State(initialValue: path.wrappedValue.hidesTabChrome(at: route))
-        _belowShowsTabBar = State(initialValue: !path.wrappedValue.hidesTabChrome(below: route))
-    }
+    /// On the stack over the tabs (`OverTabsPage`), with no tab bar or mini-player under it to keep clear of.
+    var overTabs = false
 
     var body: some View {
-        // A page pushed on a tab unfolds the tab bar when it's scrolled back to its top too.
-        if hidesTabBar {
-            // `MainTabView` turns the mini-player off for the same pages.
-            destination.keepsBottomRoom().expandsTabBarAtTop().toolbarVisibility(.hidden, for: .tabBar)
-                .returnsTabChromeOnSwipe(belowShowsTabBar)
+        if overTabs {
+            destination
         } else {
-            // No visibility of its own otherwise: the bar is left as the stack below has it.
+            // A page pushed on a tab unfolds the tab bar when it's scrolled back to its top too.
             destination.keepsBottomRoom().expandsTabBarAtTop()
         }
     }
@@ -72,6 +40,11 @@ struct RouteDestination: View {
         case .latestReleases: AlbumCollectionView()
         case .downloads: DownloadsView()
         case .playlistDownloads: PlaylistDownloadsView()
+        case .importMusic: ImportMusicPage()
+        case .importAppleMusic: AppleMusicImportPage()
+        case .importSpotify(let route): route.page
+        case .importResult(let library): ImportResultPage(library: library)
+        case .missingMusic: MissingMusicPage()
         case .settings: SettingsView()
         case .addServer: AddServerView()
         }

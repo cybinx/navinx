@@ -11,6 +11,8 @@ struct LibraryView: View {
     @Environment(PlayerModel.self) private var player
     @Environment(PlaylistSheets.self) private var playlistSheets
     @Environment(DownloadModel.self) private var downloads
+    /// Settings opens over the tabs (C78).
+    @Environment(\.openOverTabs) private var openOverTabs
 
     /// Kept by `MainTabView`, so now playing can open an artist's page here.
     @Binding var path: [LibraryRoute]
@@ -48,12 +50,12 @@ struct LibraryView: View {
                     Button("Create playlist", systemImage: "plus") { playlistSheets.isCreating = true }
                         .accessibilityIdentifier("libraryAdd")
                         .tint(.primary)
-                    Button("Settings", systemImage: "gearshape") { path.pushOnce(.settings) }
+                    Button("Settings", systemImage: "gearshape") { openOverTabs(.settings) }
                         .accessibilityIdentifier("librarySettingsGear")
                         .tint(.primary)
                 }
             }
-            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0, path: $path) }
+            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0) }
         }
         .environment(\.openLibraryRoute) { path.append($0) }
         // The library's sync, which Spotlight, Siri, the widgets and offline mode read.

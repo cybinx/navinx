@@ -6,7 +6,7 @@ import PackageDescription
 // the server asks for the certificate. It depends on no other package.
 let package = Package(
     name: "DeviceIdentity",
-    platforms: [.iOS("27.0")],
+    platforms: [.iOS("26.1")],
     products: [
         .library(name: "DeviceIdentity", targets: ["DeviceIdentity"]),
     ],

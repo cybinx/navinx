@@ -15,6 +15,8 @@ struct HomeView: View {
     @Environment(PlayerModel.self) private var player
     @Environment(PinnedPlaylistsModel.self) private var pinnedPlaylists
     @Environment(DownloadModel.self) private var downloads
+    /// Settings opens over the tabs (C78).
+    @Environment(\.openOverTabs) private var openOverTabs
 
     /// Kept by `MainTabView`, so now playing can open a page here.
     @Binding var path: [LibraryRoute]
@@ -58,12 +60,12 @@ struct HomeView: View {
                     Button("History", systemImage: "clock") { path.pushOnce(.history) }
                         .accessibilityIdentifier("homeHistory")
                         .tint(.primary)
-                    Button("Settings", systemImage: "gearshape") { path.pushOnce(.settings) }
+                    Button("Settings", systemImage: "gearshape") { openOverTabs(.settings) }
                         .accessibilityIdentifier("settingsGear")
                         .tint(.primary)
                 }
             }
-            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0, path: $path) }
+            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0) }
         }
         .fullScreenCover(isPresented: $isPlaybackOpen) { RecapView() }
         .environment(\.openLibraryRoute) { path.append($0) }

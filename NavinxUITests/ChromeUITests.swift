@@ -200,18 +200,17 @@ final class ChromeUITests: XCTestCase {
         XCTAssert(app.buttons["Next"].exists, "the open accessory is back")
     }
 
-    /// C30 bugs 3 and 4: Settings and Add Server show neither the tab bar nor the mini-player, by every way
-    /// in (Home's gear, the Library's gear and +, Settings → Server, the switcher), and both come back on
-    /// leaving.
+    /// C30 bugs 3 and 4, C78: Settings and Add Server cover the tab bar and the mini-player, by every way in
+    /// (Home's gear, the Library's gear, Settings → Server, the switcher), and both are there again on leaving.
     @MainActor
-    func testSettingsAndAddServerHideTheChrome() throws {
+    func testSettingsAndAddServerCoverTheChrome() throws {
         try launch()
         let title = app.staticTexts["playerBarTitle"]
         XCTAssert(title.waitForExistence(timeout: 30), "a fresh sign-in shows a song")
         func chromeHidden(_ step: String) {
             wait(1.5); note(step); shot("c30-\(step)")
-            XCTAssert(title.waitForNonExistence(timeout: 4), "\(step): the mini-player should be gone")
-            XCTAssertNil(app.hittableTab("New"), "\(step): the tab bar should be gone")
+            XCTAssertFalse(title.exists && title.isHittable, "\(step): the mini-player should be covered")
+            XCTAssertNil(app.hittableTab("New"), "\(step): the tab bar should be covered")
         }
         func chromeBack(_ step: String) {
             wait(1.5); note(step); shot("c30-\(step)")

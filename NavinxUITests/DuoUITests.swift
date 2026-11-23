@@ -124,8 +124,8 @@ final class DuoUITests: XCTestCase {
         app.buttons["settingsGear"].firstMatch.tap()
         XCTAssert(app.buttons["settingsTab-Server"].waitForExistence(timeout: 8), "Settings didn't open")
         sleep(2)
-        XCTAssertFalse(circle.exists, "Settings: the folded circle should be hidden")
-        XCTAssertNil(app.hittableTab("New"), "Settings: the rail should be gone")
+        XCTAssertFalse(circle.exists && circle.isHittable, "Settings: the folded circle should be covered")
+        XCTAssertNil(app.hittableTab("New"), "Settings: the rail should be covered")
         app.buttons["BackButton"].firstMatch.tap()
         // Back on Home the mini-player shows again: the circle, or the full capsule (Settings arriving at its
         // top unfolds it, as a push does on a phone: the open item of `ChromeUITests/testBarAcrossPushAndPop`).

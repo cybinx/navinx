@@ -55,15 +55,3 @@ struct NowPlayingCornersTests {
         #expect(bare == (18, 34))
     }
 }
-
-/// The mini-player's fold on the cover display (C17, D78): pages scrolled where it's off don't fold it.
-@MainActor
-struct DuoChromeScrollTests {
-    @Test func scrollingWhileTheChromeIsHiddenDoesntFold() {
-        let chrome = DuoChrome()
-        chrome.ignoresScrolling = true
-        chrome.scrolled(to: 0)
-        chrome.scrolled(to: 400)
-        #expect(!chrome.isFolded)
-    }
-}

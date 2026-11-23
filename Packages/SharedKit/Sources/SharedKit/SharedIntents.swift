@@ -13,6 +13,7 @@ public struct PlayPlaylistIntent: AudioPlaybackIntent {
     public static let description: IntentDescription? = IntentDescription("Plays one of your playlists in Navinx.")
     /// In the background, coming forward only to sign in.
     public static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
 
     @Parameter(title: "Playlist", requestValueDialog: "Which playlist?")
@@ -45,6 +46,7 @@ public struct PlayFavoritesIntent: AudioPlaybackIntent {
     public static let description: IntentDescription? = IntentDescription("Plays your favorite songs in Navinx.")
     /// In the background, coming forward only to sign in.
     public static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
 
     @Parameter(title: "Shuffle", default: false)
@@ -69,6 +71,7 @@ public struct ShuffleLibraryIntent: AudioPlaybackIntent {
     public static let description: IntentDescription? = IntentDescription("Shuffles every song in your library in Navinx.")
     /// In the background, coming forward only to sign in.
     public static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
 
     public init() {}
@@ -85,6 +88,7 @@ public struct ResumeIntent: AudioPlaybackIntent {
     public static let description: IntentDescription? = IntentDescription("Plays the song in Navinx's player from where it stopped.")
     /// In the background, coming forward only to sign in.
     public static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
 
     public init() {}
@@ -101,6 +105,7 @@ public struct PauseIntent: AudioPlaybackIntent {
     public static let title: LocalizedStringResource = "Pause"
     public static let description: IntentDescription? = IntentDescription("Pauses Navinx.")
     public static let supportedModes: IntentModes = .background
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
 
     public init() {}
@@ -117,6 +122,7 @@ public struct NextSongIntent: AudioPlaybackIntent {
     public static let title: LocalizedStringResource = "Next Song"
     public static let description: IntentDescription? = IntentDescription("Skips to the next song in Navinx.")
     public static let supportedModes: IntentModes = .background
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
 
     public init() {}
@@ -135,6 +141,7 @@ public struct OpenSearchIntent: AppIntent {
     public static let title: LocalizedStringResource = "Search Navinx"
     public static let description: IntentDescription? = IntentDescription("Opens Search in Navinx.")
     public static let supportedModes: IntentModes = .foreground
+    @available(iOS 27.0, *)
     public static let allowedExecutionTargets: IntentExecutionTargets = [.main]
     public static let isDiscoverable = false
 

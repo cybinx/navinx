@@ -46,6 +46,30 @@ Navinx shows the lyrics your server has. When it has none for a song, the lyrics
 
 Songs, albums and playlists can be downloaded from their menus to play offline. **Settings → Storage** shows how much space the cache and the downloads use, clears the cache, deletes all downloads, and has **Smart Downloads**, which downloads your favorite songs and albums on Wi-Fi and keeps downloaded playlists up to date.
 
+## CarPlay
+
+In the car, Navinx has four tabs: **Home**, **New**, **Playlists** and **Library** (Liked Songs, Downloaded Songs, Albums, Artists and your playlists). An album or playlist opens its songs, with **Play** and **Shuffle** on top. **Now Playing** has shuffle, repeat and a heart to like the song, and **Up Next** shows the queue.
+
+There's no search in the car: CarPlay gives music apps none. Ask Siri instead, for example "Play my favorites in Navinx" or "Shuffle Navinx".
+
+If your server can't be reached when Navinx starts, the car shows what you've downloaded, and goes back online by itself once the server answers.
+
+Signing in, approving a device and every setting happen on your iPhone: if the car says "Open Navinx to sign in", open Navinx on your iPhone first.
+
+## Importing music from Apple Music or Spotify
+
+In **Settings → Servers**, tap **Import Music…**:
+
+- **Apple Music:** tap **Read My Library** and allow Navinx in the prompt. Your library is read on your iPhone.
+- **Spotify:** ask Spotify for your data in your Spotify account's privacy settings ("Download your data"); Spotify emails a ZIP, which can take a few days. Pick that ZIP, its unpacked folder, or playlist CSV files.
+- **Sign in to Spotify:** if your server has a Spotify key you'll see **Spotify** in **Import Music…**; otherwise **Use Your Own Spotify Key** walks through making one. If Spotify refuses your account, the owner of the key has to add your Spotify email under the key's **User Management** on Spotify's dashboard (five people at most).
+
+You then choose what to bring, and Navinx looks for it on your own server. Close matches (another version, another album) are yours to accept or refuse, and for anything your server doesn't have you choose: import what is there and remember the rest, wait until all of it is there, or leave it out. Nothing changes on your server until you confirm.
+
+What is still missing stays in **Missing Music** (under Import Music…, while there is any), on your iPhone only: **Check Again** adds what has arrived, and **Share the List** sends it to whoever runs your server. Nothing is sent to the developer.
+
+In a playlist made by the import, songs your server doesn't have yet show greyed out; tap one to check your server. **Show Missing Songs** in the **⋯** menu hides them.
+
 ## Removing a saved server
 
 In **Settings → Servers**, tap **Manage**, then the **⋯** button beside the server, then **Remove**. Its saved login and its downloads are removed with it. Removing the server you're signed in to only takes it off the saved list, so sign out first (**Settings → Servers → Sign Out**), then tap **×** beside it under "Saved Profiles" on the sign-in screen.

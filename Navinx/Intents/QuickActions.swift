@@ -1,5 +1,6 @@
-import UIKit
+import CarPlay
 import SharedKit
+import UIKit
 
 /// The four actions on a long press of the app's icon (C39, D146), listed in `Config/Navinx-Info.plist`
 /// under `UIApplicationShortcutItems` with these types.
@@ -54,6 +55,13 @@ extension AppDelegate {
         configurationForConnecting connectingSceneSession: UISceneSession,
         options: UIScene.ConnectionOptions
     ) -> UISceneConfiguration {
+        // The car's display (C71): its own scene and delegate, as `Config/Navinx-Info.plist` names them.
+        if connectingSceneSession.role == .carTemplateApplication {
+            let configuration = UISceneConfiguration(name: "Car", sessionRole: connectingSceneSession.role)
+            configuration.sceneClass = CPTemplateApplicationScene.self
+            configuration.delegateClass = CarSceneDelegate.self
+            return configuration
+        }
         let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         configuration.delegateClass = SceneDelegate.self
         return configuration

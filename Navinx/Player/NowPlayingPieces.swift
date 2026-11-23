@@ -363,6 +363,9 @@ struct PlaybackProgress: View {
 struct CoverWash: View {
     let image: UIImage?
     let brightness: Double
+    /// Now playing's insets at rest while the page is moved (C74): the wash then reaches the screen's
+    /// edges by these, as it did at rest, instead of by its own safe area, which moves with the page.
+    var pinnedInsets: EdgeInsets?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The pictures from the oldest, at the bottom, to the newest. A new one is added on top, fades
@@ -374,9 +377,10 @@ struct CoverWash: View {
         let image: UIImage?
     }
 
-    init(image: UIImage?, brightness: Double) {
+    init(image: UIImage?, brightness: Double, pinnedInsets: EdgeInsets? = nil) {
         self.image = image
         self.brightness = brightness
+        self.pinnedInsets = pinnedInsets
         _layers = State(initialValue: [Layer(image: image)])
     }
 
@@ -400,7 +404,7 @@ struct CoverWash: View {
             }
             .animation(.easeInOut(duration: 0.7), value: brightness)
         }
-        .ignoresSafeArea()
+        .nowPlayingCovers(edges: .all, pinned: pinnedInsets)
         .onChange(of: image.map(ObjectIdentifier.init)) { _, _ in fade(to: image) }
     }
 

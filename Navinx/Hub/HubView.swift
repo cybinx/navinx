@@ -17,7 +17,7 @@ struct HubTabView: View {
             .navigationDestination(for: HubRoute.self) { route in
                 switch route {
                 case .library(let library):
-                    RouteDestination(route: library, path: libraryPath)
+                    RouteDestination(route: library)
                 case .screen(let id):
                     // As `RouteDestination` does for the pages it shows: a stack's destinations don't inherit the root's.
                     if let page = model.page(id) { HubPageView(page: page, isRoot: false).keepsBottomRoom().expandsTabBarAtTop() }
@@ -29,14 +29,6 @@ struct HubTabView: View {
         .sheet(item: $model.sheet) { page in
             HubSheetView(page: page)
         }
-    }
-
-    /// The library pages on the stack, as `RouteDestination` keeps them.
-    private var libraryPath: Binding<[LibraryRoute]> {
-        Binding(
-            get: { model.path.compactMap { if case .library(let route) = $0 { route } else { nil } } },
-            set: { model.path = $0.map(HubRoute.library) }
-        )
     }
 }
 

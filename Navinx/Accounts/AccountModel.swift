@@ -57,7 +57,16 @@ final class AccountModel {
     @ObservationIgnored var onMessage: (String) -> Void = { _ in }
     /// Every sign-out (the hub's session ends), and a profile's own key, removed with its downloads.
     @ObservationIgnored var onSignOut: () -> Void = {}
+    /// A request of the signed-in server's answered, after how long, and when (C76: the notice of a slow
+    /// connection). Only with the server's requests watched (`dropTiming`).
+    @ObservationIgnored var onAnswered: (Duration, ContinuousClock.Instant) -> Void = { _, _ in }
     @ObservationIgnored var forgetKey: (UUID) -> Void = { _ in }
+    /// A login from a form that saved a new profile: this account's first sign-in on this phone (C75: the
+    /// import's one-time offer). Not for Edit Server, a password asked again, or a saved login signed in again.
+    @ObservationIgnored var onFirstSignIn: (ServerProfile) -> Void = { _ in }
+    /// A saved profile removed (not a sign-out): what the app keeps for it alone goes too (C75: its
+    /// Missing Music list).
+    @ObservationIgnored var onProfileRemoved: (UUID) -> Void = { _ in }
 
     private let store: ProfileStore
     private let transport: any HTTPTransport
@@ -79,8 +88,21 @@ final class AccountModel {
     @ObservationIgnored private var generation = 0
     /// Sign-ins from a form still checking (Add Server's keep the state `authenticated` meanwhile).
     @ObservationIgnored private var loginsInFlight = 0
+    /// The server dropping while signed in (C73): nil, never watched (the tests that don't say otherwise).
+    @ObservationIgnored private var drops: ServerDropRule?
+    /// Asks the server and looks at `drops` while it's watching.
+    @ObservationIgnored private var dropWatch: Task<Void, Never>?
+    /// Offline mode's one try at once when the network path changes (C73).
+    @ObservationIgnored private var pathTry: Task<Void, Never>?
+    /// The last switch to offline mode, by itself or asked (C76: no notice of a slow connection just after).
+    @ObservationIgnored private(set) var offlineSince: ContinuousClock.Instant?
+    /// The time, for the tests.
+    @ObservationIgnored var clock: () -> ContinuousClock.Instant = { .now }
+    /// Where the requests' outcomes go: the account's own transport, and the player's streams (`NavinxApp`).
+    let answerSink: ServerAnswerSink
 
-    /// Flutter `_verifyConnection`: three pings, 10 s each, 2 s apart.
+    /// Flutter `_verifyConnection`: three pings, 10 s each, 2 s apart. `dropTiming`: the server's requests
+    /// are watched, and a server that stops answering while signed in switches to the downloads (C73).
     init(
         store: ProfileStore = ProfileStore(),
         transport: any HTTPTransport = URLSessionTransport(),
@@ -88,16 +110,22 @@ final class AccountModel {
         verifyTimeout: Duration = .seconds(10),
         retryDelay: Duration = .seconds(2),
         reconnectInterval: Duration = .seconds(10),
-        devices: DeviceServices? = nil
+        devices: DeviceServices? = nil,
+        dropTiming: ServerDropRule.Timing? = nil
     ) {
+        let sink = ServerAnswerSink()
+        answerSink = sink
         self.store = store
-        self.transport = transport
+        self.transport = dropTiming.map { WatchedTransport(base: transport, sink: sink, noAnswerAfter: $0.noAnswerAfter) }
+            ?? transport
+        drops = dropTiming.map(ServerDropRule.init(timing:))
         self.devices = devices
         self.verifyAttempts = verifyAttempts
         self.verifyTimeout = verifyTimeout
         self.retryDelay = retryDelay
         self.reconnectInterval = reconnectInterval
         savedProfiles = store.savedProfiles
+        sink.account = self
     }
 
     // MARK: Start-up
@@ -138,6 +166,7 @@ final class AccountModel {
 
     private func nextGeneration() -> Int {
         generation += 1
+        endDropWatch()
         return generation
     }
 
@@ -145,7 +174,9 @@ final class AccountModel {
     /// online by itself once the server answers again, as Apple Music does (C10).
     func switchToOffline() {
         guard let active else { return }
+        endDropWatch()
         state = .offlineMode
+        offlineSince = clock()
         client = nil
         reconnectTask?.cancel()
         let password = store.activePassword ?? ""
@@ -179,6 +210,8 @@ final class AccountModel {
         }
         guard ticket == generation, state == .offlineMode, active?.id == profile.id else { return false }
         self.client = client
+        // No automatic switch back to offline for a while (C73): no flip-flopping between towers.
+        drops?.cameBackOnline(at: clock())
         state = .authenticated
         renewCertificateIfDue(profile, password: password)
         return true
@@ -415,6 +448,7 @@ final class AccountModel {
     private func finishLogin(
         _ found: ServerProfile, client: SubsonicClient, password: String, byIDOnly: Bool, signedIn: Bool
     ) -> String? {
+        let isNew = !byIDOnly && active?.id != found.id && !store.savedProfiles.contains { $0.id == found.id || $0.isSameLogin(as: found) }
         let profile = store.save(found, password: password, byIDOnly: byIDOnly)
         // A Keychain write that failed would leave the next launch without the password.
         guard store.password(for: profile) == password else {
@@ -436,6 +470,7 @@ final class AccountModel {
         // From offline mode too (Add Server there): online now, on the new server.
         state = .authenticated
         renewCertificateIfDue(profile, password: password)
+        if isNew { onFirstSignIn(profile) }
         return nil
     }
 
@@ -465,6 +500,7 @@ final class AccountModel {
     /// changed. No connecting screen, and the player and downloads follow the new address (`RootView`).
     func networkChanged() {
         devices?.certificates?.resetConnections()
+        tryServerNowIfOffline()
         guard active?.homeNetworkURL?.trimmingCharacters(in: .whitespaces).isEmpty == false else { return }
         networkCheck?.cancel()
         networkCheck = Task { [weak self] in await self?.chooseAddressAgain() }
@@ -530,6 +566,7 @@ final class AccountModel {
         if let active {
             removeDownloads(active.id.uuidString)
             forgetKey(active.id)
+            store.removeSpotifySignIn(active.id)
             // The device stays approved for a login still saved; one that goes with the logout goes too.
             if !store.savedProfiles.contains(where: { $0.id == active.id }) { forgetDevice(active.id) }
         }
@@ -550,6 +587,8 @@ final class AccountModel {
 
     private func signOut() {
         generation += 1
+        endDropWatch()
+        pathTry?.cancel()
         approval = nil
         afterApproval = nil
         endApprovalSessions()
@@ -616,6 +655,7 @@ final class AccountModel {
     /// key and device go, and the caches), and then is gone from the list (D213; before, it stayed signed
     /// in and the switcher still showed it). Other profiles' saved sign-ins are untouched.
     func delete(_ profile: ServerProfile) {
+        onProfileRemoved(profile.id)
         if deleteSignsOut(profile) {
             // Off the saved list first, so `logout` forgets its device too (it keeps a saved login's).
             store.delete(profile)
@@ -884,6 +924,121 @@ final class AccountModel {
         devices.keys.remove(profile: id)
         devices.records.set(nil, for: id)
         devices.certificates?.refresh()
+    }
+
+    // MARK: The server dropping while signed in (C73, D245)
+
+    /// The toast for an automatic switch to the downloads (with no window, nobody sees it).
+    static let serverDroppedMessage = "Can't reach your server. Showing downloads."
+
+    /// A request to the server ended: answered with an HTTP `status` (`failure` nil), or failed. What
+    /// counts is `ServerDropRule.outcome`'s: the network's failures and a gateway's 502, 503 or 504 are
+    /// failures, any other status an answer. Only the signed-in client's, online. From the account's own
+    /// transport (its `ping` too) and the player's stream feed. `startedAt`: when it was sent, where known (the
+    /// account's own requests), for `onAnswered`.
+    func serverRequestEnded(
+        _ url: URL, status: Int?, failure: (any Error)?, startedAt: ContinuousClock.Instant? = nil,
+        at time: ContinuousClock.Instant
+    ) {
+        guard drops != nil, state == .authenticated, let client,
+              url.host()?.lowercased() == client.baseURL.host()?.lowercased() else { return }
+        switch ServerDropRule.outcome(status: status, error: failure) {
+        case .answered:
+            drops?.serverAnswered(at: time)
+            if let startedAt { onAnswered(time - startedAt, time) }
+        case .failed:
+            drops?.requestFailed(at: time)
+            watchServer()
+        case .neither:
+            break
+        }
+    }
+
+    /// The phone's network path (`NetworkMonitor.isConnected`): none at all switches after a short grace.
+    func networkPathChanged(hasPath: Bool) {
+        drops?.pathChanged(hasPath: hasPath, at: clock())
+        if !hasPath { watchServer() }
+    }
+
+    /// A sign-in, a server switch or a device approval in flight.
+    var isSigningIn: Bool { loginsInFlight > 0 || approval != nil }
+
+    /// The rule is counting a failure: a request failed or went unanswered, with no answer since (C76: the
+    /// notice of a slow connection waits for this one).
+    var isServerFailing: Bool { drops?.firstFailure != nil }
+
+    /// What the rule weighs besides the events.
+    private var dropSituation: ServerDropRule.Situation {
+        ServerDropRule.Situation(
+            isOnline: state == .authenticated && client != nil,
+            isSigningIn: isSigningIn,
+            hasDownloads: active.map { hasDownloads($0.id.uuidString) } ?? false
+        )
+    }
+
+    /// While the rule is watching: the server is asked every `probeEvery` (its answer, through the
+    /// transport, clears it), and the rule is looked at every `tick`. Ends when it switches, clears, the
+    /// state leaves `authenticated` or there are no downloads (the next failure looks again). No window
+    /// needed: it's the account's own (the car, Siri).
+    private func watchServer() {
+        guard dropWatch == nil, let timing = drops?.timing, state == .authenticated else { return }
+        let ticket = generation
+        dropWatch = Task { [weak self] in
+            var lastProbe: ContinuousClock.Instant?
+            while !Task.isCancelled {
+                guard let self, ticket == self.generation, self.state == .authenticated,
+                      let rule = self.drops, rule.isWatching else { break }
+                let now = self.clock()
+                let situation = self.dropSituation
+                // With nothing downloaded nothing would change: the server isn't asked over and over.
+                guard situation.hasDownloads else { break }
+                if rule.shouldSwitch(at: now, situation) {
+                    self.dropWatch = nil
+                    self.serverDropped()
+                    return
+                }
+                if lastProbe.map({ now - $0 >= timing.probeEvery }) ?? true {
+                    lastProbe = now
+                    self.probe(timeout: timing.probeEvery + timing.noAnswerAfter)
+                }
+                try? await Task.sleep(for: timing.tick)
+            }
+            guard !Task.isCancelled, let self, ticket == self.generation else { return }
+            self.dropWatch = nil
+        }
+    }
+
+    /// One `ping`: its outcome reaches the rule through the transport like any request's.
+    private func probe(timeout: Duration) {
+        guard let client else { return }
+        Task { _ = try? await withTimeout(timeout) { try await client.ping() } }
+    }
+
+    /// The server hasn't answered: offline mode, as "Open in offline mode" gives it, and one toast. It goes
+    /// back online by itself (`switchToOffline`). The playing song carries on (`PlayerModel.connectOffline`).
+    private func serverDropped() {
+        switchToOffline()
+        guard state == .offlineMode else { return }
+        onMessage(Self.serverDroppedMessage)
+    }
+
+    /// A sign-in, another server, a sign-out or offline mode: what was watched is no longer this connection's.
+    private func endDropWatch() {
+        dropWatch?.cancel()
+        dropWatch = nil
+        drops?.startOver()
+    }
+
+    /// Offline, the network path changed: one try at the server at once, besides the loop's every
+    /// `reconnectInterval`. Not once the password was refused (the tries have stopped).
+    private func tryServerNowIfOffline() {
+        guard state == .offlineMode, let active, let loop = reconnectTask, !loop.isCancelled else { return }
+        let password = store.activePassword ?? ""
+        pathTry?.cancel()
+        pathTry = Task { [weak self] in
+            guard let self, self.state == .offlineMode, self.active?.id == active.id else { return }
+            _ = await self.reconnect(active, password: password)
+        }
     }
 
     // MARK: Checking the server

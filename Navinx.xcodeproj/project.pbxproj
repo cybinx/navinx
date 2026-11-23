@@ -15,6 +15,7 @@
 		A1000000000000000000B006 /* SharedKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E006 /* SharedKit */; };
 		A1000000000000000000B007 /* NavinxWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* NavinxWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1000000000000000000B008 /* DeviceIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E007 /* DeviceIdentity */; };
+		A1000000000000000000B009 /* ImportKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E008 /* ImportKit */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -66,6 +67,7 @@
 		A1000000000000000000F005 /* HubKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = HubKit; path = Packages/HubKit; sourceTree = "<group>"; };
 		A1000000000000000000F006 /* SharedKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = SharedKit; path = Packages/SharedKit; sourceTree = "<group>"; };
 		A1000000000000000000F007 /* DeviceIdentity */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = DeviceIdentity; path = Packages/DeviceIdentity; sourceTree = "<group>"; };
+		A1000000000000000000F008 /* ImportKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = ImportKit; path = Packages/ImportKit; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -102,6 +104,7 @@
 				A1000000000000000000B004 /* HubKit in Frameworks */,
 				A1000000000000000000B005 /* SharedKit in Frameworks */,
 				A1000000000000000000B008 /* DeviceIdentity in Frameworks */,
+				A1000000000000000000B009 /* ImportKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -139,6 +142,7 @@
 				A1000000000000000000F005 /* HubKit */,
 				A1000000000000000000F006 /* SharedKit */,
 				A1000000000000000000F007 /* DeviceIdentity */,
+				A1000000000000000000F008 /* ImportKit */,
 				A10000000000000000000021 /* Navinx */,
 				A10000000000000000000022 /* NavinxTests */,
 				A10000000000000000000023 /* NavinxUITests */,
@@ -186,6 +190,7 @@
 				A1000000000000000000E004 /* HubKit */,
 				A1000000000000000000E005 /* SharedKit */,
 				A1000000000000000000E007 /* DeviceIdentity */,
+				A1000000000000000000E008 /* ImportKit */,
 			);
 			productName = Navinx;
 			productReference = A10000000000000000000011 /* Navinx.app */;
@@ -399,7 +404,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 892CT5GVGH;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -413,9 +418,9 @@
 					"DEBUG=1",
 					"$(inherited)",
 				);
-				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -437,7 +442,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 1;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 892CT5GVGH;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -445,9 +450,9 @@
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GCC_C_LANGUAGE_STANDARD = gnu17;
 				GCC_NO_COMMON_BLOCKS = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.1;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -470,7 +475,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Navinx-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Navinx;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -504,7 +509,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/Navinx-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Navinx;
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -726,6 +731,10 @@
 		A1000000000000000000E007 /* DeviceIdentity */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = DeviceIdentity;
+		};
+		A1000000000000000000E008 /* ImportKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ImportKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

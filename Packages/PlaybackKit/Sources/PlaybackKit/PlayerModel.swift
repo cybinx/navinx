@@ -12,6 +12,21 @@ public enum ListenEnd: Sendable, Equatable {
     case replaced
 }
 
+/// The player waiting for its audio (C76), for the app's notice of a slow connection.
+public enum AudioWait: Sendable, Equatable {
+    /// A song loading, until it makes sound.
+    case start
+    /// A song that had made sound stopped to buffer: the network falling behind, a seek, Play after Pause.
+    case stall
+}
+
+/// `PlayerModel.onAudioWait`'s news: a wait began (`isStreamed` false for a downloaded song's file), or ended
+/// (the sound came, a pause, a failure, another song).
+public enum AudioWaitEvent: Sendable, Equatable {
+    case began(AudioWait, isStreamed: Bool)
+    case ended
+}
+
 /// What the recommendation engine learns from (D33).
 public enum ListenEvent: Sendable, Equatable {
     /// The song has started making sound.
@@ -105,6 +120,9 @@ public final class PlayerModel {
     /// Whether there's a network path now (C68): a song failing without one failed for a network reason.
     /// The app hands in its `NetworkMonitor`'s; tests hand in what they like.
     @ObservationIgnored public var isNetworkAvailable: @MainActor () -> Bool = { true }
+    /// The player waiting for audio, and done waiting (C76): the app's notice of a slow connection. A wait
+    /// for a song failed for the network's sake to be loaded again (C68) isn't one.
+    @ObservationIgnored public var onAudioWait: (@MainActor (AudioWaitEvent) -> Void)?
 
     @ObservationIgnored private let engine: any AudioEngine
     @ObservationIgnored private let store: PlayerStore
@@ -114,7 +132,13 @@ public final class PlayerModel {
     @ObservationIgnored private var tracker = ScrobbleTracker()
     /// Whether the server has been told the current song is playing.
     @ObservationIgnored private var hasAnnounced = false
-    @ObservationIgnored private var isBuffering = false
+    @ObservationIgnored private var isBuffering = false {
+        didSet { if oldValue, !isBuffering { noteAudioWait() } }
+    }
+    /// The wait told to `onAudioWait`, until its end is told.
+    @ObservationIgnored private var toldWait: AudioWait?
+    /// The song loaded last has made sound: a wait from here on is a stall, not its start.
+    @ObservationIgnored private var hasSoundedSinceLoad = false
     /// The queue place the engine has lined up next, so an unchanged one keeps what it has buffered.
     @ObservationIgnored private var queuedNextID: UUID?
     /// Its address, meaningful only while `queuedNextID` is set.
@@ -245,15 +269,18 @@ public final class PlayerModel {
         // Nothing saved for this server (or a look for a song that failed while offline): the player
         // is never left without a song (D81).
         seedIfEmpty()
+        // A song that failed for the network's sake, waiting through offline mode (C73): the server is back.
+        if recovery.isWaiting { waitToRecover(for: recoveryWaits.settle) }
         sendHeldScrobbles()
         // Another device's newer queue (C36); it replaces the kept song if that lands first.
         if checksServerQueue { checkServerQueue() }
     }
 
     /// Offline mode (C10): no server, so only downloaded songs play. Brings back that server's saved
-    /// queue the first time, as `connect` does, and keeps plays to send once the server is back.
+    /// queue the first time, as `connect` does, and keeps plays to send once the server is back. The
+    /// current song is left alone (C73): one still streaming carries on, and one that failed for the
+    /// network's sake goes on waiting, to be loaded again once the server is back (`connect`).
     public func connectOffline(profileID: String) {
-        callOffRecovery()
         client = nil
         if self.profileID != profileID {
             self.profileID = profileID
@@ -1059,6 +1086,13 @@ public final class PlayerModel {
     private func recover() {
         recoveryTask = nil
         guard recovery.isWaiting else { return }
+        // Offline (C73), a song that isn't downloaded can't load: it waits for the server (`connect`),
+        // within the same limit, rather than giving way to the next download.
+        if client == nil, hasFailed, let song = currentSong, localFile?(song) == nil,
+           let left = recovery.timeLeft(now: now()), left > 0 {
+            waitToRecover(for: .seconds(left))
+            return
+        }
         guard hasFailed, recovery.attempt(current: playQueue.entryID(at: currentIndex), now: now()) != nil else {
             // Too late: stopped, as before C68. Play loads it again.
             recovery.callOff()
@@ -1126,6 +1160,9 @@ public final class PlayerModel {
         queuedNextID = nil
         queuedCrossfade = nil
         hasFailed = false
+        // A new load's wait starts its own clock (C76).
+        hasSoundedSinceLoad = false
+        endAudioWait()
         let next = nextPlace()
         engine.load(url, start: start, next: next?.crossfade == nil ? next?.url : nil)
         if let next, next.crossfade != nil { engine.setNext(next.url, crossfade: next.crossfade) }
@@ -1542,12 +1579,36 @@ public final class PlayerModel {
         return Array(kept.prefix(count))
     }
 
+    // MARK: Waiting for audio (C76)
+
+    /// Tells `onAudioWait` when the player starts or stops waiting for sound: playing, but buffering, and
+    /// not a reload's wait (C68's own, for a network failure).
+    private func noteAudioWait() {
+        let isWaiting = isPlaying && isBuffering && !recovery.isWaiting
+        guard isWaiting else {
+            endAudioWait()
+            return
+        }
+        guard toldWait == nil, let song = currentSong else { return }
+        let wait: AudioWait = hasSoundedSinceLoad ? .stall : .start
+        toldWait = wait
+        onAudioWait?(.began(wait, isStreamed: localFile?(song) == nil))
+    }
+
+    private func endAudioWait() {
+        guard toldWait != nil else { return }
+        toldWait = nil
+        onAudioWait?(.ended)
+    }
+
     // MARK: Scrobbling
 
     /// Play counts follow time actually playing, and the server hears about a song once it starts.
     private func syncTracker() {
+        defer { noteAudioWait() }
         guard let song = currentSong else { return }
         if isPlaying, !isBuffering {
+            hasSoundedSinceLoad = true
             tracker.resume(at: now(), rate: playbackSpeed)
             if !hasAnnounced {
                 hasAnnounced = true

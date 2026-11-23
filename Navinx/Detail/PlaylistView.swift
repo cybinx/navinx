@@ -1,3 +1,4 @@
+import ImportKit
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -47,6 +48,17 @@ struct PlaylistView: View {
     /// The failures whose toast already says the writes behind them were dropped.
     @State private var announcedDrop = -1
     @State private var failureText = ""
+    /// The phone's Missing Music list (C79): this playlist's songs not on the server yet, shown greyed
+    /// among its songs. Never part of `playlist.songs`, so the places the writes go by stay the server's.
+    @State private var missing = MissingMusicModel()
+    /// The ⋯ menu's "Show Missing Songs" for this playlist.
+    @State private var showsMissing = true
+    /// The grey row being checked with the server.
+    @State private var checkingEntry: UUID?
+    /// Arrived songs on their way into the playlist: their grey rows are hidden meanwhile.
+    @State private var addingEntries: Set<UUID> = []
+    /// Another version of a grey row's song is on the server: asked before it is added.
+    @State private var closeArrival: Arrival?
 
     /// Another user's public playlist can be played and queued but not changed: the server would refuse.
     private var canEdit: Bool {
@@ -88,6 +100,17 @@ struct PlaylistView: View {
         .task(id: account.active) {
             if !DetailLogic.canEdit(seed, username: account.active?.username, isAdmin: false) { isAdmin = await account.isAdmin() }
         }
+        // Again on coming back to the page: Check Again may have changed the list.
+        .onAppear(perform: loadMissing)
+        .onChange(of: account.active?.accountKey.mark) { loadMissing() }
+        // A failed write drops the ones behind it, whose grey rows come back.
+        .onChange(of: failures) { addingEntries = [] }
+        .alert("Add this version?", isPresented: Binding(get: { closeArrival != nil }, set: { if !$0 { closeArrival = nil } }), presenting: closeArrival) { arrival in
+            Button("Not Now", role: .cancel) {}
+            Button("Add") { Task { await insert(arrival) } }
+        } message: { arrival in
+            Text("On your server: " + [arrival.foundTitle, arrival.foundAlbum].compactMap { $0 }.joined(separator: " · "))
+        }
         .alert("Remove songs", isPresented: $showsRemoveConfirmation) {
             Button("Cancel", role: .cancel) {}
             Button("Remove", role: .destructive) { removeSelected() }
@@ -118,6 +141,9 @@ struct PlaylistView: View {
                 }
                 playlist = fresh
                 isFromServer = true
+                #if DEBUG
+                seedMissingIfAsked(fresh)
+                #endif
                 showsSavedCopy = false
                 library.remember(fresh)
                 downloads.refresh(collectionID: fresh.id, songs: fresh.songs ?? [])
@@ -139,6 +165,7 @@ struct PlaylistView: View {
 
     private func page(_ playlist: Playlist) -> some View {
         let songs = playlist.songs ?? []
+        let rows = missingRows(playlist)
         return GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 0) {
@@ -150,7 +177,7 @@ struct PlaylistView: View {
                         .collapsingHeaderArt()
                         .padding(.top, 12)
                         .padding(.bottom, 16)
-                    header(playlist, songs: songs)
+                    header(playlist, songs: songs, missingCount: MissingPlacement.shownCount(rows))
                         .padding(.horizontal, 20)
                         .padding(.bottom, 24)
                     // Offline mode has its banner; this is a first load that failed.
@@ -163,7 +190,7 @@ struct PlaylistView: View {
                             .padding(.bottom, 12)
                     }
                     Divider()
-                    if songs.isEmpty {
+                    if songs.isEmpty && MissingPlacement.shownCount(rows) == 0 {
                         Text("No songs in this playlist")
                             .font(.system(size: 15))
                             .foregroundStyle(Palette.secondaryText)
@@ -171,7 +198,7 @@ struct PlaylistView: View {
                     } else if mode == .selecting {
                         selectionRows(songs)
                     } else {
-                        songRows(songs)
+                        songRows(songs, missingRows: showsMissingRows ? rows : nil)
                     }
                 }
             }
@@ -179,13 +206,14 @@ struct PlaylistView: View {
         .toolbar { toolbar(playlist, songs: songs) }
     }
 
-    private func header(_ playlist: Playlist, songs: [Song]) -> some View {
+    private func header(_ playlist: Playlist, songs: [Song], missingCount: Int = 0) -> some View {
         VStack(spacing: 4) {
             Text(playlist.name)
                 .font(.system(size: 20, weight: .semibold))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-            Text("\(CountText.songs(songs.count)) • \(playlist.formattedDuration)")
+            // The songs and the length are the server's songs only; the missing ones quieter beside them.
+            Text("\(CountText.songs(songs.count)) • \(playlist.formattedDuration)\(Text(MissingPlacement.countText(missingCount).map { " · \($0)" } ?? "").foregroundStyle(Palette.secondaryText.opacity(0.6)))")
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.secondaryText)
                 .lineLimit(1)
@@ -200,20 +228,46 @@ struct PlaylistView: View {
 
     // MARK: The rows
 
-    /// Flutter's `Dismissible` rows: a swipe left removes the song straight away, with no question.
-    private func songRows(_ songs: [Song]) -> some View {
+    /// Flutter's `Dismissible` rows: a swipe left removes the song straight away, with no question. With
+    /// `missingRows`, the playlist's missing songs stand greyed among them (C79).
+    @ViewBuilder
+    private func songRows(_ songs: [Song], missingRows: [MissingPlacement.Row]?) -> some View {
+        if let missingRows, MissingPlacement.shownCount(missingRows) > 0 {
+            let ids = PlaylistEditing.rowIDs(songs)
+            LazyVStack(spacing: 0) {
+                ForEach(missingRows, id: \.self) { row in
+                    switch row {
+                    case .song(let index):
+                        songRow(songs, index: index, position: index, shown: songs, id: ids[index])
+                    case .missing(let entry):
+                        MissingSongRow(entry: entry, isChecking: checkingEntry == entry.id) { check(entry) }
+                            .modifier(SwipeToRemove(systemImage: "minus.circle", actionName: "Forget") { forget(entry) })
+                    }
+                }
+            }
+        } else {
+            plainSongRows(songs)
+        }
+    }
+
+    @ViewBuilder
+    private func songRow(_ songs: [Song], index: Int, position: Int, shown: [Song], id: String) -> some View {
+        let row = SongRow(song: songs[index], list: shown, index: position)
+        if canEditSongs {
+            row.modifier(SwipeToRemove(systemImage: "trash") { remove(at: index) })
+                .id(id)
+        } else {
+            row.id(id)
+        }
+    }
+
+    private func plainSongRows(_ songs: [Song]) -> some View {
         let indexes = DetailLogic.filteredIndexes(songs, query: query)
         let shown = indexes.map { songs[$0] }
         let ids = PlaylistEditing.rowIDs(songs)
         return LazyVStack(spacing: 0) {
             ForEach(Array(indexes.enumerated()), id: \.element) { position, index in
-                let row = SongRow(song: songs[index], list: shown, index: position)
-                if canEditSongs {
-                    row.modifier(SwipeToRemove(systemImage: "trash") { remove(at: index) })
-                        .id(ids[index])
-                } else {
-                    row.id(ids[index])
-                }
+                songRow(songs, index: index, position: position, shown: shown, id: ids[index])
             }
         }
     }
@@ -338,6 +392,15 @@ struct PlaylistView: View {
                 player.queueUpAll(songs, toasts: toasts)
             }
             BatchItems(source: .playlist(playlist))
+            if hasMissingSongs(playlist) {
+                Toggle("Show Missing Songs", systemImage: "music.note.list", isOn: Binding(
+                    get: { showsMissing },
+                    set: { on in
+                        showsMissing = on
+                        if let mark = account.active?.accountKey.mark { MissingRowsSwitch().set(on, account: mark, playlistID: playlist.id) }
+                    }
+                ))
+            }
             if canEdit {
                 Button("Rename Playlist", systemImage: "pencil") {
                     sheets.renaming = PlaylistEdit(playlist: playlist) { name in
@@ -371,6 +434,128 @@ struct PlaylistView: View {
             }
         }
     }
+
+    // MARK: Missing songs (C79)
+
+    private func loadMissing() {
+        let mark = account.active?.accountKey.mark
+        missing.load(account: mark)
+        showsMissing = mark.map { MissingRowsSwitch().isOn(account: $0, playlistID: seed.id) } ?? true
+    }
+
+    /// This playlist's groups on the Missing Music list, without the songs on their way in.
+    private func missingGroups(_ playlist: Playlist) -> [MissingGroup] {
+        MissingPlacement.groups(in: missing.list, playlistID: playlist.id).map { group in
+            var group = group
+            group.entries.removeAll { addingEntries.contains($0.id) }
+            return group
+        }
+    }
+
+    /// The rows with the missing songs among them, whatever the mode (the header counts them); empty when
+    /// switched off, offline, or not the server's own list.
+    private func missingRows(_ playlist: Playlist) -> [MissingPlacement.Row] {
+        guard showsMissing, account.client != nil, isFromServer else { return [] }
+        let groups = missingGroups(playlist)
+        guard !groups.isEmpty else { return [] }
+        return MissingPlacement.rows(songIDs: (playlist.songs ?? []).map(\.id), groups: groups)
+    }
+
+    /// Shown among the songs: the normal mode only, with no filter typed.
+    private var showsMissingRows: Bool {
+        MissingPlacement.shows(
+            isNormalMode: mode == .normal,
+            isFiltering: !query.trimmingCharacters(in: .whitespaces).isEmpty,
+            isOnline: account.client != nil && isFromServer,
+            isSwitchedOn: showsMissing
+        )
+    }
+
+    /// The ⋯ menu's switch shows only when there's something it could show.
+    private func hasMissingSongs(_ playlist: Playlist) -> Bool {
+        missingGroups(playlist).contains { group in group.entries.contains { $0.anchor != nil } }
+    }
+
+    /// A grey row's tap: is it on the server now? Sure: added in place; another version: asked first.
+    private func check(_ entry: MissingEntry) {
+        guard checkingEntry == nil, let client = account.client,
+              let group = missing.list.groups.first(where: { $0.entries.contains { $0.id == entry.id } }) else { return }
+        checkingEntry = entry.id
+        Task {
+            let answer = await MissingAdding.check(entry, in: group, search: ImportServerLink(client: client))
+            checkingEntry = nil
+            switch answer {
+            case .arrived(let arrival): await insert(arrival)
+            case .close(let arrival): closeArrival = arrival
+            case .notYet: toasts.show("Not on your server yet.")
+            case .notChecked: toasts.show("Couldn't be checked with your server.")
+            }
+        }
+    }
+
+    /// The arrived song into the playlist at the grey row's place, through the page's own queue of
+    /// writes; it leaves the Missing Music list once the server has it.
+    private func insert(_ arrival: Arrival) async {
+        guard let client = account.client, isFromServer else { return }
+        let song: Song
+        do {
+            song = try await client.song(id: arrival.foundID)
+        } catch {
+            toasts.show("Error adding song: \(error.localizedDescription)")
+            return
+        }
+        // As the page is now, after the wait.
+        guard let playlist, let group = missing.list.groups.first(where: { $0.id == arrival.group }),
+              group.entries.contains(where: { $0.id == arrival.entry.id }) else { return }
+        let songs = playlist.songs ?? []
+        let placed = MissingAdding.placed(arrival, group: group, into: songs.map(\.id))
+        var withSong = songs
+        withSong.insert(song, at: placed.index)
+        let entryID = arrival.entry.id
+        addingEntries.insert(entryID)
+        withAnimation { self.playlist = PlaylistEditing.updated(playlist, songs: withSong) }
+        let ids = placed.songIDs
+        write(before: playlist, success: "Added \"\(song.title)\" to \(playlist.name)", failure: "Error adding song") { client in
+            do {
+                try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
+            } catch {
+                addingEntries.remove(entryID)
+                throw error
+            }
+            missing.update { $0.added(arrival) }
+            addingEntries.remove(entryID)
+        }
+    }
+
+    /// The swipe's Forget: off the Missing Music list (as its Remove), nothing on the server changes.
+    private func forget(_ entry: MissingEntry) {
+        missing.update { $0.remove(entry: entry.id) }
+    }
+
+    #if DEBUG
+    /// `-UITestMissingSongs "<title>|<artist>|<album>"`: a made-up Missing Music list for the playlist
+    /// opened, if it has none (a look at the grey rows without an import). Four made-up songs around its
+    /// first three, and the given one, a song the server has, after its second.
+    private func seedMissingIfAsked(_ playlist: Playlist) {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-UITestMissingSongs"), at + 1 < arguments.count,
+              account.active?.accountKey.mark != nil else { return }
+        let songs = (playlist.songs ?? []).map(\.id)
+        guard songs.count >= 3 else { return }
+        missing.load(account: account.active?.accountKey.mark)
+        guard MissingPlacement.groups(in: missing.list, playlistID: playlist.id).isEmpty else { return }
+        let given = arguments[at + 1].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        let made = "Made-Up Artist"
+        let group = MissingGroup(kind: .playlist, name: playlist.name, source: .spotifyDataDownload, waits: false, playlistID: playlist.id, entries: [
+            MissingEntry(title: "Made-Up First", artist: made, position: 0, anchor: .start),
+            MissingEntry(title: "Made-Up Second", artist: made, position: 2, anchor: .after(songs[0])),
+            MissingEntry(title: "Made-Up Third", artist: made, position: 3, anchor: .after(songs[0])),
+            MissingEntry(title: given.first ?? "", artist: given.count > 1 ? given[1] : "", album: given.count > 2 ? given[2] : nil, position: 5, anchor: .after(songs[1])),
+            MissingEntry(title: "Made-Up Late", artist: made, position: 7, anchor: .after(songs[2])),
+        ])
+        missing.add([group])
+    }
+    #endif
 
     // MARK: Writing to the server
 
@@ -568,5 +753,51 @@ private struct PlaylistReorderList: View {
         .onChange(of: songs.map(\.id)) { _, ids in
             if ids != entries.map(\.song.id) { entries = songs.map { Entry(song: $0) } }
         }
+    }
+}
+
+/// A playlist's song that isn't on the server yet (C79): greyed, text only, no cover, as an offline
+/// song that isn't downloaded. A tap checks the server for it; a swipe left forgets it.
+private struct MissingSongRow: View {
+    let entry: MissingEntry
+    let isChecking: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(light: 0xE0E0E0, dark: 0x2A2A2A))
+                    .frame(width: 44, height: 44)
+                    .overlay {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.secondary)
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.title)
+                        .font(.system(size: 15, weight: .medium))
+                        .lineLimit(1)
+                    if !entry.artist.isEmpty {
+                        Text(entry.artist)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.gray)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if isChecking { ProgressView() }
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 68)
+            .contentShape(.rect)
+            .opacity(0.4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([entry.title, entry.artist, "not on your server"].filter { !$0.isEmpty }.joined(separator: ", "))
+        .accessibilityHint("Checks your server")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("playlistMissingRow")
     }
 }

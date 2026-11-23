@@ -105,6 +105,17 @@
                ReferencedContainer = "container:Packages/SharedKit">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "YES">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "ImportKitTests"
+               BuildableName = "ImportKitTests"
+               BlueprintName = "ImportKitTests"
+               ReferencedContainer = "container:Packages/ImportKit">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
    </TestAction>
    <LaunchAction

@@ -18,11 +18,6 @@ private func openPage(_ destination: AppDestination, with services: IntentServic
     try await opening { () async throws(IntentServices.Answer) in try await services.open(destination) }
 }
 
-/// `SharedKit`'s intents and playlist entity, in the app's own App Intents metadata (C40).
-nonisolated struct NavinxIntentsPackage: AppIntentsPackage {
-    static var includedPackages: [any AppIntentsPackage.Type] { [SharedKitIntents.self] }
-}
-
 // MARK: Playing
 
 struct PlayAlbumIntent: AudioPlaybackIntent {

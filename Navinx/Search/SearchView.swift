@@ -73,7 +73,7 @@ struct SearchView: View {
                 recents.add(trimmedQuery)
                 if let failedQuery, failedQuery == trimmedQuery { Task { await performSearch(failedQuery) } }
             }
-            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0, path: $path) }
+            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0) }
         }
         .environment(\.openLibraryRoute) { path.append($0) }
         // Online and offline search different places: the connection coming back searches the server again.

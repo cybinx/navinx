@@ -14,12 +14,19 @@ struct MainTabView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(AppNavigator.self) private var navigator
+    @Environment(ImportOffer.self) private var importOffer
+    @Environment(SmartDownloads.self) private var smartDownloads
+    @Environment(RecommendationModel.self) private var recommendations
+    @Environment(AppearanceModel.self) private var appearance
+    @Environment(\.levelMeter) private var levelMeter
     @State private var selection: MainTab = .home
     @State private var library = LibraryModel()
     @State private var homePath: [LibraryRoute] = []
     @State private var newPath: [LibraryRoute] = []
     @State private var libraryPath: [LibraryRoute] = []
     @State private var searchPath: [LibraryRoute] = []
+    /// Settings and the pages that belong to it, over the tabs (C78).
+    @State private var overTabsPath: [OverTabsPage] = []
     /// The server's own tab and Search's section (C27, D106): made again for every account, since this
     /// view is (`RootView` gives it the account's id), so nothing of one account reaches another.
     @State private var hub = HubModel()
@@ -35,9 +42,15 @@ struct MainTabView: View {
     @State private var hinge = HingePosture.none
     /// The whole window, safe areas included (the Duo's split, C30 bug 17).
     @State private var window: CGSize = .zero
-    private var chromeReturn: TabChromeReturn { .shared }
 
+    // The body is built in stages by topic, in the order the modifiers always had (C72: as one chain the
+    // compiler gave up on it at iOS 26.0's deployment target).
     var body: some View {
+        followingLinks
+    }
+
+    /// The tabs.
+    private var tabs: some View {
         TabView(selection: $selection) {
             Tab(MainTab.home.title, systemImage: MainTab.home.systemImage, value: .home) {
                 HomeView(path: $homePath).expandsTabBarAtTop().showsToasts()
@@ -63,6 +76,11 @@ struct MainTabView: View {
                     .environment(\.pageBottomRoom, bottomRoom)
             }
         }
+    }
+
+    /// The tab bar and the mini-player in its accessory.
+    private var withTabChrome: some View {
+        tabs
         // Scrolling down folds the bar into a circle for the current tab and one for Search, and the
         // mini-player goes inline between them (D74). Apple's own spring and threshold: the bar stays
         // folded on the way up and comes back at the top, as Flutter's does. On the Duo's cover display the
@@ -88,9 +106,62 @@ struct MainTabView: View {
         .onChange(of: showsAccessory, initial: true) { _, shows in
             if !shows { UIKitTabBar.accessoryWent() }
         }
+    }
+
+    /// The tabs, their chrome and what is drawn over them, with Settings and the pages that belong to it laid
+    /// over all of it, the tab bar and the mini-player too; a swipe back uncovers both where they were (C78,
+    /// D259, `OverTabs.swift`).
+    private var withOverTabs: some View {
+        // Laid out in the safe area as the tab view was, so what reads it outside (the Duo's strip, the
+        // window) reads the same; UIKit's controllers inside take the whole window.
+        ZStack {
+            OverTabsStack(path: $overTabsPath, root: tabsWithOverlays.modifier(handed(openLibraryRoute: openInCurrentTab))) { first, above in
+                OverTabsPages(first: first, above: above) { overTabsPath.removeAll() }
+                    .modifier(handed(openLibraryRoute: openOverTabs))
+            }
+            .ignoresSafeArea()
+        }
+        .environment(\.openOverTabs, openOverTabs)
+    }
+
+    /// What the hosting controllers inside `OverTabsStack` are handed (C78).
+    private func handed(openLibraryRoute: @escaping (LibraryRoute) -> Void) -> HandedEnvironment {
+        HandedEnvironment(
+            account: account, toasts: toasts, player: player, recommendations: recommendations, downloads: downloads,
+            smartDownloads: smartDownloads, importOffer: importOffer, appearance: appearance, network: network,
+            navigator: navigator, levelMeter: levelMeter, library: library, hub: hub, pinnedPlaylists: pinnedPlaylists,
+            duoChrome: duoChrome, songSheets: songSheets, playlistSheets: playlistSheets, sideInsets: sideInsets,
+            hinge: hinge, openLibraryRoute: openLibraryRoute, openOverTabs: openOverTabs
+        )
+    }
+
+    /// The tabs with what is drawn over them, all of it under the pages laid over the tabs.
+    private var tabsWithOverlays: some View {
+        withTabChrome
+        // What the mini-player folds into on the Duo's cover display, over the tabs and their rail, so
+        // Settings covers it as it covers the rail. Inside the sheets and the environment below, so its
+        // capsule's song menu has them as the tabs do.
+        .overlay {
+            // (Not drawn at all while hidden: an accessibility modifier on this window-sized overlay made it
+            // one element over the whole app, and XCUITest found nothing under it hittable.)
+            DuoFoldedPlayerBar(isHidden: isSplitOpen)
+        }
+        // The phone's forced unfold: the mini-player's copy flying into its open place (C32).
+        .overlay {
+            if !sideInsets.hasRail {
+                UnfoldFlightCopy { nowPlaying.open() }
+                    .environment(nowPlaying)
+            }
+        }
+    }
+
+    /// Now playing (the cover, or beside the app on the Duo) and the end of the unfold's flight.
+    private var withNowPlaying: some View {
+        withOverTabs
         // On the Duo's inner display with now playing open, the app keeps the half left of the hinge, with
         // no mini-player (C30 bug 17). It narrows once the player has opened and widens as it starts to
         // close, so the player grows out of the mini-player and shrinks back into it over the whole app.
+        // Settings is laid over that half: the player beside it stays.
         .frame(width: narrowsApp ? DuoSplit.hinge(in: window) - sideInsets.leading : nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         // A full-screen presentation with no animation of its own and a clear background: now playing
@@ -126,31 +197,47 @@ struct MainTabView: View {
         .task(id: player.currentSong?.coverArt) {
             await NowPlayingCovers.warm(coverArt: player.currentSong?.coverArt, client: account.client)
         }
-        // What the mini-player folds into on the Duo's cover display, over the tabs and their rail. Inside
-        // the sheets and the environment below, so its capsule's song menu has them as the tabs do.
-        .overlay {
-            // (Not drawn at all while hidden: an accessibility modifier on this window-sized overlay made it
-            // one element over the whole app, and XCUITest found nothing under it hittable.)
-            DuoFoldedPlayerBar(isHidden: hidesTabChrome || isSplitOpen)
-        }
-        // The phone's forced unfold: the mini-player's copy flying into its open place (C32).
-        .overlay {
-            if !sideInsets.hasRail {
-                UnfoldFlightCopy { nowPlaying.open() }
-                    .environment(nowPlaying)
-            }
-        }
         // Anything that changes the chrome under a flight ends it at once.
-        .onChange(of: FlightEnds(tab: selection, nowPlaying: nowPlaying.isPresented, hides: hidesTabChrome, window: window, pages: [homePath.count, newPath.count, libraryPath.count, searchPath.count, hub.path.count])) {
+        .onChange(of: FlightEnds(tab: selection, nowPlaying: nowPlaying.isPresented, overTabs: !overTabsPath.isEmpty, window: window, pages: [homePath.count, newPath.count, libraryPath.count, searchPath.count, hub.path.count])) {
             UnfoldFlight.shared.end()
         }
+    }
+
+    /// The sheets and what the pages below find in the environment.
+    private var withSheets: some View {
+        withNowPlaying
         .songSheets(songSheets)
         .playlistSheets(playlistSheets)
         .environment(\.openLibraryRoute, openInCurrentTab)
+        // The import's offer after this account's first sign-in (C75, D254): not while the device's
+        // approval or Smart Downloads' question is up. Its page opens over Settings, where it lives.
+        .importOfferSheet(
+            importOffer,
+            account: account.active?.accountKey.login,
+            isBlocked: account.approval != nil || smartDownloads.question != nil || account.state != .authenticated
+        ) {
+            openOverTabs(.settings)
+            openOverTabs(.importMusic)
+        }
+        #if DEBUG
+        .task { importOffer.offerIfAsked(account: account.active?.accountKey.login) }
+        #endif
+        // The Missing Music list's quiet note, once per sync of the library (C75, D255).
+        .task(id: library.lastSynced) {
+            guard library.lastSynced != nil, let mark = account.active?.accountKey.mark,
+                  let text = await MissingArrivalToast.text(account: mark, songs: library.allSongs, albums: library.allAlbums, artists: library.artists),
+                  !Task.isCancelled else { return }
+            toasts.show(text)
+        }
         .environment(pinnedPlaylists)
         .environment(library)
         .environment(hub)
         .environment(duoChrome)
+    }
+
+    /// The Duo's side strip, hinge and window, and the fold's state.
+    private var withDuoReading: some View {
+        withSheets
         // How wide the Duo's side strip is, for the pages below (C17).
         .readsSideInsets($sideInsets)
         .readsHinge($hinge)
@@ -166,12 +253,11 @@ struct MainTabView: View {
         .task { await UITestHooks.foldIfAsked(player: player, chrome: duoChrome) }
         #endif
         .onChange(of: sideInsets.hasRail) { duoChrome.reset() }
-        // Scrolling Settings or Add Server doesn't fold the Duo's mini-player, which is off there.
-        .onChange(of: hidesTabChrome, initial: true) { _, hides in
-            duoChrome.ignoresScrolling = hides
-            // The swipe out of Settings has landed: the path has caught up (C65).
-            if !hides { chromeReturn.ended() }
-        }
+    }
+
+    /// The library's sync with the account.
+    private var withLibrary: some View {
+        withDuoReading
         .task {
             await library.start(
                 client: account.client, cacheKey: account.active?.id.uuidString, account: account.active?.accountKey.mark
@@ -179,7 +265,8 @@ struct MainTabView: View {
                 downloads.offlineSnapshot()
             }
         }
-        // Signed out or switched: this account's sync stops with its tabs (C32).
+        // Signed out or switched: this account's sync stops with its tabs (C32). (Not when Settings is laid over
+        // the tabs: they stay in the window under it, C78.)
         .onDisappear {
             library.stop()
             UnfoldFlight.shared.end()
@@ -192,6 +279,11 @@ struct MainTabView: View {
         // library's next loads use it. Nothing while it has no client: `goOnline` is for that.
         .onChange(of: account.client?.config) { if let client = account.client { library.use(client) } }
         .onChange(of: account.client?.baseURL) { if let client = account.client { library.use(client) } }
+    }
+
+    /// The server's tab, asked again when the login, the foreground or the network changes.
+    private var withServerTab: some View {
+        withLibrary
         // The server's tab: asked at launch and sign-in, whenever the address in use or the account's
         // login changes (back online, LAN or not, Edit Server), on every return to the foreground (D107:
         // how a newly allowed account gets it) and when the network comes back. Another login clears
@@ -212,6 +304,11 @@ struct MainTabView: View {
         .onChange(of: network.isConnected) { _, connected in
             if connected { Task { await hub.probe() } }
         }
+    }
+
+    /// Pages asked from outside the app, and Home in place of a server's tab that went.
+    private var followingLinks: some View {
+        withServerTab
         // If the server's tab goes while it's open, Home takes its place.
         // A page asked from Spotlight, Siri, Shortcuts, a quick action or a link (C39).
         .onChange(of: navigator.pending, initial: true) {
@@ -226,7 +323,8 @@ struct MainTabView: View {
     private struct FlightEnds: Equatable {
         var tab: MainTab
         var nowPlaying: Bool
-        var hides: Bool
+        /// Settings is over the tabs.
+        var overTabs: Bool
         var window: CGSize
         /// The tabs' stacks, for a push or a pop.
         var pages: [Int]
@@ -253,8 +351,8 @@ struct MainTabView: View {
 
     /// The system's accessory, the mini-player, is on.
     private var showsAccessory: Bool {
-        // A swipe out of Settings brings it back with the tab bar, as the swipe starts (C65).
-        player.currentSong != nil && !isFoldedOnDuo && (!hidesTabChrome || chromeReturn.isReturning) && !narrowsApp
+        // (Left on under Settings, which covers it, C78.)
+        player.currentSong != nil && !isFoldedOnDuo && !narrowsApp
     }
 
     /// The system's accessory is off while the Duo's mini-player is folded or melting (the circle, the small
@@ -270,22 +368,11 @@ struct MainTabView: View {
     /// The app is in the half left of the hinge: from the end of the player's open to the start of its close.
     private var narrowsApp: Bool { isSplitOpen && nowPlaying.isSettled }
 
-    /// Settings or Add Server is on the selected tab's stack (C30 bugs 3, 4): the mini-player is off, as the
-    /// tab bar is (`RouteDestination`), until they're left.
-    private var hidesTabChrome: Bool {
-        switch selection {
-        case .home: homePath.hidesTabChrome
-        case .new: newPath.hidesTabChrome
-        case .hub: hub.path.compactMap { if case .library(let route) = $0 { route } else { nil } }.hidesTabChrome
-        case .library: libraryPath.hidesTabChrome
-        case .search: searchPath.hidesTabChrome
-        }
-    }
-
     /// A page asked from outside the app (C39): over the tab underneath, as a page opened from now playing
     /// is; Search's text in the Search tab. Never on the server's tab: Home takes its place.
     private func show(_ destination: AppDestination) async {
         if nowPlaying.isPresented { nowPlaying.close() }
+        overTabsPath.removeAll()
         if selection == .hub { selection = .home }
         switch destination {
         case .search(let text):
@@ -309,8 +396,9 @@ struct MainTabView: View {
         }
     }
 
-    /// Opens a page in the tab underneath (Flutter pushes it over the current tab).
+    /// Opens a page in the tab underneath (Flutter pushes it over the current tab), Settings closed first (C78).
     private func openInCurrentTab(_ route: LibraryRoute) {
+        overTabsPath.removeAll()
         switch selection {
         case .home: homePath.append(route)
         case .new: newPath.append(route)
@@ -318,6 +406,12 @@ struct MainTabView: View {
         case .library: libraryPath.append(route)
         case .search: searchPath.append(route)
         }
+    }
+
+    /// Opens Settings, or a page that belongs to it, over the tabs; one of the tabs' own pages asked from there
+    /// closes them and opens in the tab underneath (C78).
+    private func openOverTabs(_ route: LibraryRoute) {
+        if let inTab = overTabsPath.open(route) { openInCurrentTab(inTab) }
     }
 }
 
@@ -330,4 +424,5 @@ struct MainTabView: View {
         .environment(DownloadModel())
         .environment(NetworkMonitor())
         .environment(AppNavigator.shared)
+        .environment(ImportOffer())
 }

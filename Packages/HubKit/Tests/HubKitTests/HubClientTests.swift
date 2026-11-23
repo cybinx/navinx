@@ -271,3 +271,50 @@ struct MeterClientTests {
         await #expect(throws: HubError.unreachable) { try await meter("eq-down").levels(songID: "s1") }
     }
 }
+
+/// The import's Spotify key (`GET /eq/import`): a key, no key, or couldn't tell.
+struct SpotifyKeyClientTests {
+    private func keys(_ host: String, timeout: TimeInterval = SpotifyKeyClient.standardTimeout) -> SpotifyKeyClient {
+        SpotifyKeyClient(baseURL: URL(string: "http://\(host):4600/music")!, login: "u=api&t=tok&s=salt", session: StubProtocol.session, timeout: timeout)
+    }
+
+    @Test func aKeyComesWithTheLogin() async throws {
+        StubProtocol.register("key-ok") { _ in
+            .init(status: 200, body: Data(#"{"v": 1, "spotify": {"client_id": "0123456789ABCDEF0123456789abcdef", "note": "x"}, "more": true}"#.utf8))
+        }
+        #expect(await keys("key-ok").ask() == .key(clientID: "0123456789abcdef0123456789abcdef"))
+        let seen = try #require(StubProtocol.requests("key-ok").first)
+        #expect(seen.method == "GET")
+        #expect(seen.url.absoluteString == "http://key-ok:4600/music/eq/import")
+        #expect(seen.headers["X-Subsonic-Login"] == "u=api&t=tok&s=salt")
+    }
+
+    @Test(arguments: [
+        (200, #"{"v": 2, "spotify": {"client_id": "0123456789abcdef0123456789abcdef"}}"#, SpotifyKeyClient.Answer.none),
+        (200, #"{"v": true, "spotify": {"client_id": "0123456789abcdef0123456789abcdef"}}"#, .none),
+        (200, #"{"v": 1}"#, .none),
+        (200, #"{"v": 1, "spotify": {"client_id": "0123456789abcdef0123456789abcdeg"}}"#, .none),
+        (200, #"{"v": 1, "spotify": {"client_id": "0123456789abcdef"}}"#, .none),
+        (200, "<html>Navidrome</html>", .none),
+        (404, "404 page not found", .none),
+        (302, "<a href=\"/app/\">Found</a>.", .none),
+        (405, "", .none),
+        (401, "", .none),
+        (500, "", .unchecked),
+        (502, "Bad Gateway", .unchecked),
+        (429, "", .unchecked),
+    ])
+    func answers(_ answer: (Int, String, SpotifyKeyClient.Answer)) async {
+        let host = "key-\(answer.0)-\(abs(answer.1.hashValue))"
+        StubProtocol.register(host) { _ in .init(status: answer.0, body: Data(answer.1.utf8), headers: answer.0 == 302 ? ["Location": "/app/"] : [:]) }
+        #expect(await keys(host).ask() == answer.2)
+        #expect(StubProtocol.requests(host).count == 1)
+    }
+
+    @Test func noAnswerOrATimeoutIsUnchecked() async {
+        StubProtocol.register("key-down") { _ in .init(status: 0, body: Data(), fails: true) }
+        #expect(await keys("key-down").ask() == .unchecked)
+        StubProtocol.register("key-slow") { _ in .init(status: 200, body: Data("{".utf8), hangs: true) }
+        #expect(await keys("key-slow", timeout: 1).ask() == .unchecked)
+    }
+}

@@ -16,6 +16,10 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Navinx uses the local network to connect to your music server.</string>
 
+	<!-- Asked before the import reads the phone's Apple Music library (C75). -->
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Navinx reads your Apple Music library to find the same music on your server.</string>
+
 	<!-- Only the system's own encryption (HTTPS): no export paperwork at each upload. -->
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
@@ -98,6 +102,30 @@
 				<key>CFBundleIconName</key>
 				<string>AppIcon-Graphite</string>
 			</dict>
+		</dict>
+	</dict>
+
+	<!-- The scenes (C71). Xcode's generated manifest (INFOPLIST_KEY_UIApplicationSceneManifest_Generation)
+	     replaced this whole key, so it is off and the manifest is written here: what it generated (multiple
+	     scenes, no configurations: SwiftUI makes the window's scene) plus the car's role. `AppDelegate`'s
+	     `configurationForConnecting` answers the same delegate for the car's role. -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>CPTemplateApplicationScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>Car</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).CarSceneDelegate</string>
+				</dict>
+			</array>
 		</dict>
 	</dict>
 

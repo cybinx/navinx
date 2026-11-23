@@ -1,3 +1,4 @@
+import ImportKit
 import SwiftUI
 
 /// Flutter `SettingsServerTab`: the active server's card, the saved servers, and Sign Out. Music
@@ -9,11 +10,31 @@ struct ServerSettingsPage: View {
 
     @State private var showsSwitcher = false
     @State private var confirmingLogout = false
+    @State private var missing = MissingMusicModel()
 
     var body: some View {
         VStack(spacing: 24) {
             ActiveServerCard(onSwitch: { showsSwitcher = true })
             savedServers
+            // The import (C75, D254): not in the Flutter app.
+            SettingsSection(title: "IMPORT") {
+                SettingsRow(title: "Import Music…", subtitle: "From Apple Music or Spotify", action: { openRoute(.importMusic) }) {
+                    SettingsGlyph("square.and.arrow.down", colors: gradient(0x5856D6, 0x7B68EE))
+                } trailing: {
+                    ImportChevron()
+                }
+                .accessibilityIdentifier("settingsImportMusic")
+                // What an import couldn't find yet, while there is any (C75).
+                if !missing.list.isEmpty {
+                    SettingsRule()
+                    SettingsRow(title: "Missing Music", subtitle: ImportMusicPage.missingSubtitle(missing.list), action: { openRoute(.missingMusic) }) {
+                        SettingsGlyph("questionmark.circle", colors: gradient(0xFF9500, 0xFFB340))
+                    } trailing: {
+                        ImportChevron()
+                    }
+                    .accessibilityIdentifier("settingsMissingMusic")
+                }
+            }
             SettingsSection(title: "ACCOUNT") {
                 SettingsRow(title: "Sign Out", titleColor: Color(hex: 0xFF3B30), action: { confirmingLogout = true }) {
                     SettingsGlyph("person.crop.circle.badge.xmark", colors: gradient(0xFF3B30, 0xFF453A))
@@ -25,6 +46,7 @@ struct ServerSettingsPage: View {
             ServerPickerSheet(onAddServer: { openRoute(.addServer) })
         }
         .signOutAlert(isPresented: $confirmingLogout)
+        .onAppear { missing.load(account: account.active?.accountKey.mark) }
     }
 
     /// Flutter `_buildSavedServersSection`: a header with "Manage", then every server, then Add.

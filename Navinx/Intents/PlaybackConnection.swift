@@ -141,6 +141,16 @@ final class PlaybackReadiness {
     }
     /// How long a request waits for the server (Siri won't wait for three slow pings).
     var limit: Duration = .seconds(10)
+    /// Applies a change of the connection with no window (the check's D6); nil: none is followed.
+    var applyChange: (@MainActor (_ old: PlaybackConnection, _ new: PlaybackConnection) -> Void)?
+    /// Whether a window is connected: then its `RootView` applies every change itself, and this doesn't.
+    /// The car's scene isn't a window scene.
+    var hasWindow: @MainActor () -> Bool = {
+        UIApplication.shared.connectedScenes.contains { $0 is UIWindowScene }
+    }
+    /// The connection as last seen while following, and whether following has started.
+    private var followed: PlaybackConnection?
+    private var following: Task<Void, Never>?
 
     init(account: AccountModel, apply: @escaping @MainActor () -> Void) {
         self.account = account
@@ -149,6 +159,8 @@ final class PlaybackReadiness {
 
     /// Safe to call any number of times, from anywhere.
     func ensureReady() async -> Readiness {
+        // From the first request on, the changes after it are applied too while there's no window (D6).
+        defer { followWithoutWindow() }
         if account.state == .unknown {
             // Only a start reads the saved login: an app already running has it, locked or not.
             guard !isBeforeFirstUnlock() else { return .locked }
@@ -182,6 +194,26 @@ final class PlaybackReadiness {
         guard account.state == .offlineMode else { return .signedOut }
         apply()
         return .offline
+    }
+
+    /// The check's D6: from now on, for the rest of the run, every change of `PlaybackConnection(account)`
+    /// is applied windowless while no window is connected. Started after a request's own apply, so the
+    /// connection that request applied isn't applied twice; with a window, `RootView` applies it instead.
+    func followWithoutWindow() {
+        guard following == nil, applyChange != nil else { return }
+        let account = account
+        following = Task { [weak self] in
+            for await now in Observations({ PlaybackConnection(account) }) {
+                self?.connectionChanged(to: now)
+            }
+        }
+    }
+
+    private func connectionChanged(to now: PlaybackConnection) {
+        let old = followed
+        followed = now
+        guard let old, old != now, !hasWindow() else { return }
+        applyChange?(old, now)
     }
 
     /// Still reading the login or checking the saved server (not the login screen's own sign-in).

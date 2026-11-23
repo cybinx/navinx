@@ -536,6 +536,23 @@ protocol FeedTaskHandler: AnyObject, Sendable {
     func finished(_ error: (any Error)?)
 }
 
+/// How the fed streams' requests ended, for the app's watch on the server (C73): an answer's HTTP status
+/// (`failure` nil), else the error (`status` nil). A cancel is told too; the app weighs both. Set once.
+public enum StreamAnswers {
+    public typealias Report = @Sendable (_ url: URL, _ status: Int?, _ failure: (any Error)?) -> Void
+
+    private static let report = Mutex<Report?>(nil)
+
+    public static func observe(_ report: @escaping Report) {
+        self.report.withLock { $0 = report }
+    }
+
+    static func ended(_ url: URL?, status: Int? = nil, failure: (any Error)?) {
+        guard let url, let report = report.withLock({ $0 }) else { return }
+        report(url, status, failure)
+    }
+}
+
 /// One session for every fed stream, on the feeder's queue, answering the server's request for a
 /// certificate from `DeviceCertificates`. Nothing is cached (the address carries the login).
 final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unchecked Sendable {
@@ -613,6 +630,9 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
+        if let http = response as? HTTPURLResponse {
+            StreamAnswers.ended(dataTask.originalRequest?.url, status: http.statusCode, failure: nil)
+        }
         completionHandler(handlers[ObjectIdentifier(dataTask)]?.received(response) ?? .cancel)
     }
 
@@ -621,6 +641,7 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        if let error { StreamAnswers.ended(task.originalRequest?.url, failure: error) }
         handlers.removeValue(forKey: ObjectIdentifier(task))?.finished(error)
     }
 }

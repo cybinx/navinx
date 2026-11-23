@@ -1,6 +1,6 @@
 # Navinx
 
-Navinx is a free iPhone music player for your own Navidrome or Subsonic server. This app was completely built by AI but architected by a human. It supplies no music and has no accounts of its own: you sign in to your server with the login you already have there, and Navinx plays what is on it.
+Navinx is a free iPhone music player for your own Navidrome or Subsonic server. It supplies no music and has no accounts of its own: you sign in to your server with the login you already have there, and Navinx plays what is on it.
 
 This repository holds the app's source and its website.
 
@@ -11,7 +11,7 @@ This repository holds the app's source and its website.
 ## What you need
 
 - A Mac with **Xcode 27.2** or later (iOS SDK 27.2, Swift 6).
-- An iPhone or a simulator on **iOS 27**. Navinx supports nothing older.
+- An iPhone or a simulator on **iOS 26.1** or later. Navinx supports nothing older.
 - To use it, a Navidrome server, or another server that speaks the Subsonic API, and a login on it.
 
 There are no third-party packages: everything is Apple's frameworks and the local packages below.
@@ -20,7 +20,7 @@ There are no third-party packages: everything is Apple's frameworks and the loca
 
 1. Open `Navinx.xcodeproj` and choose the **Navinx** scheme.
 2. For a simulator, just Run.
-3. For your own iPhone, sign it as your own: in each target's **Signing & Capabilities**, choose your **Team** (the project names its owner's), and change the bundle IDs (`com.cybinx.navinx.app` and `….widgets`, `….tests`, `….uitests`) to your own. The app and its widgets share an **App Group**, `group.com.cybinx.navinx.shared`: make one of your own and put its name in `Config/Navinx.entitlements`, `Config/NavinxWidgets.entitlements` and `appGroup` in `Packages/SharedKit/Sources/SharedKit/WidgetSnapshot.swift`.
+3. For your own iPhone, sign it as your own: in each target's **Signing & Capabilities**, choose your **Team** (the project names its owner's), and change the bundle IDs (`com.cybinx.navinx.app` and `….widgets`, `….tests`, `….uitests`) to your own. The app and its widgets share an **App Group**, `group.com.cybinx.navinx.shared`: make one of your own and put its name in `Config/Navinx.entitlements`, `Config/NavinxWidgets.entitlements` and `appGroup` in `Packages/SharedKit/Sources/SharedKit/WidgetSnapshot.swift`. CarPlay's entitlement (`com.apple.developer.carplay-audio` in `Config/Navinx.entitlements`) is granted by Apple per team: ask Apple for it, or remove that key to build without CarPlay.
 
 From the command line, a build for the simulator with no signing:
 
@@ -50,7 +50,7 @@ The **Navinx** scheme's tests (Swift Testing) cover the app and every package, a
 
 ```sh
 xcodebuild test -project Navinx.xcodeproj -scheme Navinx \
-  -destination 'platform=iOS Simulator,name=<an iPhone simulator on iOS 27>'
+  -destination 'platform=iOS Simulator,name=<an iPhone simulator on iOS 26.1 or later>'
 ```
 
 A few tests talk to a real server and are skipped unless you give them a login. Each reads a JSON file kept **outside the repository**, `{"url": "https://…", "username": "…", "password": "…"}`, whose path it takes from an environment variable starting `TEST_RUNNER_` (Xcode passes it to the tests without the prefix): `TEST_RUNNER_SUBSONICKIT_LIVE` and `TEST_RUNNER_PLAYBACKKIT_LIVE` only read, while `TEST_RUNNER_SUBSONICKIT_QUEUE_WRITES` and `TEST_RUNNER_PLAYBACKKIT_WRITES` change that account's play queue, plays and favourites (and put them back where they can). Each test's file says what it needs. Use a test account of your own, never a login you care about.

@@ -187,6 +187,7 @@ private struct NowPlayingMorphEffect: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         if crossFades {
             content
+                .environment(\.nowPlayingIsMoved, NowPlayingRestInsets.isMoved(drag: drag))
                 .offset(y: drag)
                 .opacity(progress)
         } else {
@@ -207,6 +208,8 @@ private struct NowPlayingMorphEffect: ViewModifier, Animatable {
         let isFlying = p < 1 && cover != nil
         return content
             .environment(\.nowPlayingHidesCover, isFlying)
+            // Drawn moved, the page's own safe area moves with it: it holds its rest layout (C74).
+            .environment(\.nowPlayingIsMoved, NowPlayingRestInsets.isMoved(drag: drag))
             .opacity(NowPlayingMorph.ramp(p, from: 0.3, to: 1))
             .scaleEffect(scale, anchor: anchor)
             .offset(y: drag * p)

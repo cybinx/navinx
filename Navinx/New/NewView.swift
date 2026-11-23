@@ -42,7 +42,7 @@ struct NewView: View {
             .background(Palette.background)
             .navigationTitle("New")
             .toolbarTitleDisplayMode(.inlineLarge)
-            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0, path: $path) }
+            .navigationDestination(for: LibraryRoute.self) { RouteDestination(route: $0) }
         }
         .environment(\.openLibraryRoute) { path.append($0) }
         .task(id: account.client != nil) { model.start(client: account.client) }

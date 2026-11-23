@@ -219,6 +219,8 @@ struct QueueSwipe: ViewModifier {
 struct SwipeToRemove: ViewModifier {
     let systemImage: String
     var slidesAway = true
+    /// The VoiceOver action's name.
+    var actionName = "Remove"
     let action: () -> Void
 
     /// Flutter's `dismissThreshold` and its fling speed.
@@ -245,7 +247,7 @@ struct SwipeToRemove: ViewModifier {
             }
             .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
             .gesture(HorizontalPan(direction: .left, onChange: { offset = min($0, 0) }, onEnd: ended))
-            .accessibilityAction(named: "Remove", action)
+            .accessibilityAction(named: actionName, action)
     }
 
     private func ended(velocity: CGFloat) {

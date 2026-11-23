@@ -158,6 +158,48 @@ import Testing
         #expect(rig.engine.loaded.count == 3 && !rig.player.isPlaying)
     }
 
+    // MARK: Offline mode by itself (C73)
+
+    /// The server dropped and the app went to its downloads: the song still streaming carries on; when its
+    /// stream fails it waits (neither skipped to a download nor stopped) until the server is back.
+    @Test func offlineModeLeavesAStreamingSongAloneAndTheServerBackReloadsIt() async throws {
+        let network = Network()
+        network.isUp = true
+        let rig = try makeRig(network)
+        rig.player.playSong(song("a"), playlist: songs("a", "b"))
+        rig.engine.send(.position(42))
+        rig.player.connectOffline(profileID: "profile")
+        #expect(rig.engine.loaded.count == 1 && rig.engine.isPlaying && rig.player.isPlaying)
+        rig.engine.send(.playing(false))
+        rig.engine.send(.failed("Lost", isNetwork: true))
+        #expect(rig.player.isPlaying && rig.player.isLoading)
+        rig.player.networkReturned()
+        try await settle()
+        #expect(rig.engine.loaded.count == 1 && rig.player.currentSong?.id == "a" && rig.player.isLoading)
+        rig.player.connect(client: try makeClient(server: rig.server), profileID: "profile", checksServerQueue: false)
+        #expect(await eventually { rig.engine.loaded.count == 2 })
+        #expect(rig.engine.loadedSongIDs == ["a", "a"] && rig.engine.loadStarts.last == 42)
+        #expect(rig.engine.isPlaying && rig.player.isPlaying)
+    }
+
+    /// A song already waiting to be loaded again when offline mode starts goes on waiting (C68 called it
+    /// off, and it stayed "playing" with nothing to play).
+    @Test func aSongWaitingWhenOfflineModeStartsGoesOnWaiting() async throws {
+        let network = Network()
+        let rig = try makeRig(network)
+        rig.player.playSong(song("a"), playlist: songs("a", "b"))
+        rig.engine.send(.failed("Lost", isNetwork: true))
+        rig.player.connectOffline(profileID: "profile")
+        #expect(rig.player.isPlaying && rig.player.isLoading)
+        network.isUp = true
+        rig.player.networkReturned()
+        try await settle()
+        #expect(rig.engine.loaded.count == 1 && rig.player.currentSong?.id == "a")
+        rig.player.connect(client: try makeClient(server: rig.server), profileID: "profile", checksServerQueue: false)
+        #expect(await eventually { rig.engine.loaded.count == 2 })
+        #expect(rig.engine.loadedSongIDs == ["a", "a"] && rig.player.isPlaying)
+    }
+
     /// The app's own engine: the failure comes from the child playing, the reload goes to it.
     @Test func theCrossfadeEngineIsLoadedAgainToo() async throws {
         let children = [FakeEngine(), FakeEngine()]

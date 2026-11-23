@@ -33,6 +33,20 @@ nonisolated struct LibraryCache: Sendable {
 
     nonisolated private final class Clears: Sendable {
         let count = Mutex(0)
+        /// Counts every change of the files (`version`).
+        let changes = Mutex(0)
+    }
+
+    /// Posted after the files changed (a save, a claim, a removal), for readers with no `LibraryModel`
+    /// (the car's content, C71); `version` says whether a copy read earlier is still current.
+    static let didChange = Notification.Name("LibraryCache.didChange")
+
+    /// Grows with every change of this cache's files in this run.
+    var version: Int { clears.changes.withLock { $0 } }
+
+    private func changed() {
+        clears.changes.withLock { $0 += 1 }
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
     init(directory: URL) {
@@ -48,11 +62,13 @@ nonisolated struct LibraryCache: Sendable {
 
     /// Writes `data`, unless the cache was cleared since `generation` (nil: now).
     private func write(_ data: Data, to url: URL, generation: Int?) {
-        clears.count.withLock { count in
-            guard generation.map({ $0 == count }) ?? true else { return }
+        let wrote = clears.count.withLock { count in
+            guard generation.map({ $0 == count }) ?? true else { return false }
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
+            return true
         }
+        if wrote { changed() }
     }
 
     /// The account (`AccountKey.mark`) the files of `key` were saved for. A profile can be pointed at
@@ -76,9 +92,9 @@ nonisolated struct LibraryCache: Sendable {
     /// again), and a save that began before is dropped, as after a clear.
     @concurrent
     func claim(key: String, account: String) async {
-        clears.count.withLock { count in
+        let claimed = clears.count.withLock { count in
             let saved = savedAccount(key)
-            guard saved != account else { return }
+            guard saved != account else { return false }
             if saved != nil {
                 count += 1
                 try? FileManager.default.removeItem(at: file(key))
@@ -86,7 +102,9 @@ nonisolated struct LibraryCache: Sendable {
             }
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? Data(account.utf8).write(to: accountFile(key), options: .atomic)
+            return true
         }
+        if claimed { changed() }
     }
 
     /// The saved copy of `key`; nil if there's none, it can't be read, or it was saved for another
@@ -123,6 +141,7 @@ nonisolated struct LibraryCache: Sendable {
             try? FileManager.default.removeItem(at: file("\(key)-playlists"))
             try? FileManager.default.removeItem(at: accountFile(key))
         }
+        changed()
     }
 
     func removeAll() {
@@ -130,5 +149,6 @@ nonisolated struct LibraryCache: Sendable {
             count += 1
             try? FileManager.default.removeItem(at: directory)
         }
+        changed()
     }
 }

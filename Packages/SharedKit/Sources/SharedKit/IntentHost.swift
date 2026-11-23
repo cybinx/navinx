@@ -2,7 +2,7 @@ import AppIntents
 import Foundation
 
 /// What a playing request asks for (C39; shared since C40 so the widgets' intents can carry it).
-public enum PlayRequest: Equatable, Sendable {
+public enum PlayRequest: Hashable, Sendable {
     case album(id: String, shuffle: Bool)
     case artist(id: String, shuffle: Bool)
     case playlist(id: String, shuffle: Bool)

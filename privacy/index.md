@@ -4,7 +4,7 @@ title: Privacy Policy
 
 # Privacy Policy
 
-*Last updated: 18 November 2026*
+*Last updated: 22 November 2026*
 
 Navinx is a music player for your own Navidrome or Subsonic server. It's built to keep your data between you and your server.
 
@@ -50,6 +50,8 @@ Navinx keeps these on your iPhone:
 - the servers' passwords, in the iOS Keychain;
 - if a server approves devices: the device's key and certificate (Keychain) and the state of its request;
 - if a server's add-on uses App Attest: the ID of the key iOS holds for it (Keychain);
+- if you sign in to Spotify to import: the permission Spotify gives Navinx to read your library (Keychain), and the Client ID, if you pasted your own;
+- if the import leaves music your server doesn't have: the Missing Music list (song, artist and album names, and where they belong);
 - the ID made for this installation (sent only with a device approval request);
 - the play queue and your place in the song, and plays not yet sent to your server;
 - a copy of your library's list of albums, artists and playlists, cached pictures, and the equalizer's levels;
@@ -58,13 +60,13 @@ Navinx keeps these on your iPhone:
 - the names of your albums, artists and playlists in the iPhone's own search (Spotlight) and for Siri;
 - for Navinx's widgets: the song playing, your recently played albums and your playlists' names, with their covers.
 
-**Backups.** Downloads are kept out of iCloud and computer backups. The copy of your library, the cached pictures and the equalizer's levels are a cache, which iOS doesn't back up. The Keychain entries (passwords, the device's key and certificate, the App Attest key's ID) are kept to this iPhone: iOS doesn't move them to another iPhone, from a backup or otherwise. The rest (your saved servers and settings, the queue, your listening history, the installation's ID and the widgets' copy) goes into your iPhone's backups like any app's data.
+**Backups.** Downloads are kept out of iCloud and computer backups. The copy of your library, the cached pictures and the equalizer's levels are a cache, which iOS doesn't back up. The Keychain entries (passwords, the device's key and certificate, the App Attest key's ID, the Spotify permission) are kept to this iPhone: iOS doesn't move them to another iPhone, from a backup or otherwise. The rest (your saved servers and settings, the Missing Music list, the queue, your listening history, the installation's ID and the widgets' copy) goes into your iPhone's backups like any app's data.
 
 ## Signing out and removing a server
 
-**Signing out** (Settings → Servers → Sign Out) first asks: "Sign out of this server? Its downloads and the app's cached data are removed from this iPhone. The server stays in your saved list." It removes from this iPhone that server's downloads (with their covers and lyrics), the picture cache, the copy of every server's library, the play queue, the server's albums, artists and playlists in Spotlight, the widgets' copy and the ID of that server's App Attest key. It keeps your saved servers and their passwords, so you can sign in again with one tap, your listening history and your settings; for a saved server, the device's approval stays too.
+**Signing out** (Settings → Servers → Sign Out) first asks: "Sign out of this server? Its downloads and the app's cached data are removed from this iPhone. The server stays in your saved list." It removes from this iPhone that server's downloads (with their covers and lyrics), the picture cache, the copy of every server's library, the play queue, the server's albums, artists and playlists in Spotlight, the widgets' copy, the Spotify permission kept for that server and the ID of that server's App Attest key. It keeps your saved servers and their passwords, so you can sign in again with one tap, your listening history and your settings; for a saved server, the device's approval stays too.
 
-**Removing a saved server** (Settings → Servers → Manage) deletes its saved password, its copy of the library, its downloads, the ID of its App Attest key, and its device key and certificate. Removing the server you're signed in to only takes it off the saved list: the rest goes when you sign out, so sign out first.
+**Removing a saved server** (Settings → Servers → Manage) deletes its saved password, its copy of the library, its downloads, its Spotify permission and Missing Music list, the ID of its App Attest key, and its device key and certificate. Removing the server you're signed in to only takes it off the saved list: the rest goes when you sign out, so sign out first.
 
 **Settings → Storage** clears the cache and deletes all downloads; **Settings → Appearance → Clear Listening History** deletes the listening history.
 
@@ -79,6 +81,18 @@ Navinx can look up lyrics your server doesn't have on the public lyrics service 
 Navinx sends LRCLIB the **artist name and song title**, and names itself as Navinx; nothing about you or your server. Like any web service, LRCLIB also sees your iPhone's IP address. How LRCLIB handles that is up to LRCLIB. You can change your answer at any time in Settings → Playback → "Fetch lyrics from LRCLIB".
 
 **Translation.** Lyrics are translated on your iPhone by Apple's own translation. The lyrics aren't sent anywhere. If a language isn't on your iPhone yet, iOS offers to download it from Apple.
+
+## Importing your music
+
+Navinx can bring your playlists, liked songs, albums and artists over from Apple Music or Spotify (Settings → Servers → Import Music…).
+
+- **Apple Music** is read on your iPhone, with Apple's MusicKit, only after you allow it in the permission prompt iOS shows. You can take that back at any time in the iPhone's Settings.
+- **Spotify** is read from files you pick yourself (the data download Spotify emails you, or playlist files), or, if you sign in to Spotify, with Spotify's own sign-in in a sheet that iOS shows: Navinx asks Spotify, read-only, for your playlists, liked songs, saved albums and followed artists, on your iPhone, and keeps nothing of them after the import.
+- **Your Spotify sign-in** uses a Client ID from a Spotify developer app. Your server's owner can set one for everyone on that server (your server hands it to Navinx; it is not a secret), or you can paste your own. Spotify lists, by email, the people allowed to use a developer app, and Spotify's own terms apply to that sign-in. Navinx keeps the permission Spotify gives it in your iPhone's Keychain until you choose Disconnect Spotify, sign out or remove the server; it never reaches the developer.
+- **Finding the same music** happens on your own server, with your own login: Navinx searches your server for the songs, albums and artists it read. Nothing is written to your server until you confirm, and then only what you chose: the playlists, and the favorites.
+- **What your server doesn't have** can be kept on your iPhone in a "Missing Music" list (the song, artist and album names, and where they belong), so you can check again later. It stays on this iPhone, goes into your iPhone's backups like any app's data, and is deleted when you remove it or remove that saved server.
+
+Nothing of your Apple Music library, your Spotify files or what Navinx reads from Spotify reaches the developer or anyone but the service you signed in to.
 
 ## Donations
 

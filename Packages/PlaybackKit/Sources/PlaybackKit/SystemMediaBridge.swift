@@ -189,16 +189,19 @@ public final class SystemMediaBridge {
     private func observeSession() {
         let session = AVAudioSession.sharedInstance()
         let center = NotificationCenter.default
-        sessionTokens = [
-            center.addObserver(of: session, for: .didBecomeInactive) { [weak self] message in
-                if case .systemInterruption = message.deactivationResult {
-                    self?.player.handleInterruptionBegan()
-                }
-            },
-            center.addObserver(of: session, for: .resumptionRecommendation) { [weak self] message in
-                self?.player.handleInterruptionEnded(shouldResume: message.recommendation == .shouldResume)
-            },
-        ]
+        // iOS 27's messages; iOS 26 has only the classic notification below (C72).
+        if #available(iOS 27.0, *) {
+            sessionTokens = [
+                center.addObserver(of: session, for: .didBecomeInactive) { [weak self] message in
+                    if case .systemInterruption = message.deactivationResult {
+                        self?.player.handleInterruptionBegan()
+                    }
+                },
+                center.addObserver(of: session, for: .resumptionRecommendation) { [weak self] message in
+                    self?.player.handleInterruptionEnded(shouldResume: message.recommendation == .shouldResume)
+                },
+            ]
+        }
         routeObserver = center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: session,
@@ -220,7 +223,8 @@ public final class SystemMediaBridge {
         }
         // iOS 27 deprecated this for the two above, but the simulator can't fake a phone call, so
         // they're unproven here. The player copes with hearing the same thing twice. Check on the
-        // first phone build, and drop this if the new ones arrive (see `docs/gotchas.md`).
+        // first phone build; if the new ones arrive, this stays for iOS 26 alone (see `docs/gotchas.md`).
+        // Read by `SessionInterruption` below (tested in `AudioSessionTests`).
         interruptionObserver = center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: session,

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "SubsonicKit",
-    platforms: [.iOS("27.0")],
+    platforms: [.iOS("26.1")],
     products: [
         .library(name: "SubsonicKit", targets: ["SubsonicKit"]),
     ],

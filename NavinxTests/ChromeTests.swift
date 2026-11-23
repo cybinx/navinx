@@ -5,42 +5,32 @@ import Testing
 import UIKit
 @testable import Navinx
 
-/// C30 bugs 3 and 4: Settings and Add Server, and the pages above them, have neither the tab bar nor the
-/// mini-player; the pages under them keep both.
-@MainActor struct TabChromeTests {
+/// C78: Settings and the pages that belong to it open over the tabs; a page of the tabs' own asked from
+/// there closes them and opens in the tab underneath.
+@MainActor struct OverTabsTests {
     private let album = LibraryRoute.album(Album(id: "a", name: "A"))
 
-    @Test func settingsAndAddServerHideTheChrome() {
-        #expect(LibraryRoute.settings.hidesTabChrome)
-        #expect(LibraryRoute.addServer.hidesTabChrome)
-        #expect(!album.hidesTabChrome)
-        #expect(!LibraryRoute.playlistDownloads.hidesTabChrome)
+    @Test func settingsAndItsPagesStayOverTheTabs() {
+        var path: [OverTabsPage] = []
+        #expect(path.open(.settings) == nil)
+        #expect(path.open(.playlistDownloads) == nil)
+        #expect(path.open(.addServer) == nil)
+        #expect(path.map(\.route) == [.settings, .playlistDownloads, .addServer])
     }
 
-    @Test func aStackHidesItWhileEitherIsOnIt() {
-        #expect(![LibraryRoute]().hidesTabChrome)
-        #expect(![album, .favorites].hidesTabChrome)
-        #expect([.settings].hidesTabChrome)
-        #expect([.settings, .addServer].hidesTabChrome)
-        #expect([album, .addServer].hidesTabChrome)
+    @Test func aSecondTapDoesntPushTwice() {
+        var path: [OverTabsPage] = []
+        _ = path.open(.settings)
+        _ = path.open(.settings)
+        #expect(path.map(\.route) == [.settings])
     }
 
-    @Test func pagesAboveSettingsHideItAndPagesUnderItDont() {
-        let path: [LibraryRoute] = [album, .settings, .playlistDownloads]
-        #expect(!path.hidesTabChrome(at: album))
-        #expect(path.hidesTabChrome(at: .settings))
-        #expect(path.hidesTabChrome(at: .playlistDownloads))
-        // A page no longer on the stack (on its way out) answers by itself and the stack.
-        #expect([album].hidesTabChrome(at: .settings))
-        #expect(![album].hidesTabChrome(at: .favorites))
-    }
-
-    /// C65: a swipe out of Settings brings the bar back only onto a page that shows it.
-    @Test func whetherThePageUnderOneHidesIt() {
-        let path: [LibraryRoute] = [album, .settings, .playlistDownloads]
-        #expect(!path.hidesTabChrome(below: .settings))
-        #expect(path.hidesTabChrome(below: .playlistDownloads))
-        #expect(![LibraryRoute.settings].hidesTabChrome(below: .settings))
+    @Test func aTabsPageClosesSettingsFirst() {
+        var path: [OverTabsPage] = [OverTabsPage(route: .settings), OverTabsPage(route: .importMusic)]
+        #expect(path.open(album) == album)
+        #expect(path.isEmpty)
+        #expect(path.open(.favorites) == .favorites)
+        #expect(path.isEmpty)
     }
 }
 

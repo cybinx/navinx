@@ -81,6 +81,12 @@ final class ProfileStore {
     func delete(_ profile: ServerProfile) {
         setSavedProfiles(savedProfiles.filter { $0.id != profile.id })
         secrets.delete(Key.password(profile.id))
+        removeSpotifySignIn(profile.id)
+    }
+
+    /// The import's Spotify sign-in for this server, kept beside its password (`SpotifyLinkStore`).
+    func removeSpotifySignIn(_ profileID: UUID) {
+        SpotifyLinkStore(secrets: secrets, defaults: defaults).remove(profileID)
     }
 
     // MARK: Active login

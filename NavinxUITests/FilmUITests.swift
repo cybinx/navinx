@@ -143,16 +143,16 @@ final class FilmUITests: XCTestCase {
         XCTAssert(app.buttons["settingsTab-Server"].waitForExistence(timeout: 8), "Settings didn't open")
         sleep(2)
         shot("chrome-settings")
-        XCTAssertFalse(title.exists, "Settings: the mini-player should be gone")
-        XCTAssertNil(app.hittableTab("New"), "Settings: the tabs should be gone")
+        XCTAssertFalse(title.exists && title.isHittable, "Settings: the mini-player should be covered")
+        XCTAssertNil(app.hittableTab("New"), "Settings: the tabs should be covered")
         app.buttons["settingsTab-Server"].tap()
         let add = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Add Server'")).firstMatch
         if add.waitForExistence(timeout: 5), add.isEnabled {
             add.tap()
             sleep(2)
             shot("chrome-add-server")
-            XCTAssertFalse(title.exists, "Add Server: the mini-player should be gone")
-            XCTAssertNil(app.hittableTab("New"), "Add Server: the tabs should be gone")
+            XCTAssertFalse(title.exists && title.isHittable, "Add Server: the mini-player should be covered")
+            XCTAssertNil(app.hittableTab("New"), "Add Server: the tabs should be covered")
             app.buttons["BackButton"].firstMatch.tap()
             sleep(2)
         }

@@ -16,6 +16,8 @@ struct NowPlayingView: View {
     /// The open and close (C26); nil in previews.
     @Environment(PlayerOpening.self) private var transition: PlayerOpening?
     @Environment(\.nowPlayingHidesCover) private var hidesCover
+    /// While the host draws the page moved, its own safe area moves with it (C74).
+    @Environment(\.nowPlayingIsMoved) private var isMoved
     @Environment(\.scenePhase) private var scenePhase
     /// Set on the Duo's inner display, where the page is a half beside the app (C30 bug 17).
     @Environment(\.nowPlayingArea) private var area
@@ -38,6 +40,8 @@ struct NowPlayingView: View {
     @State private var tinyCover: UIImage?
     @State private var coverFailed = false
     @State private var songSheets = SongSheets()
+    /// The page's safe-area insets at rest, held while it is moved (C74).
+    @State private var restInsets: EdgeInsets?
     /// The page showing: 0 the player, 1 the lyrics, 2 the queue.
     @State private var scrolledPage: Int? = 0
     /// The current song's lyrics; nil while loading.
@@ -81,8 +85,10 @@ struct NowPlayingView: View {
 
     var body: some View {
         let backdrop = cachedCovers.tiny ?? tinyCover
+        // Moved, the page keeps the layout it had at rest, its backdrop too (C74).
+        let pinned = NowPlayingRestInsets.pinned(rest: restInsets, isMoved: isMoved)
         GeometryReader { proxy in
-            let insets = proxy.safeAreaInsets
+            let insets = NowPlayingRestInsets.layout(live: proxy.safeAreaInsets, pinned: pinned)
             let metrics = NowPlayingMetrics(
                 width: proxy.size.width + insets.leading + insets.trailing,
                 height: proxy.size.height + insets.top + insets.bottom,
@@ -90,9 +96,14 @@ struct NowPlayingView: View {
                 bottom: insets.bottom
             )
             let isLandscape = metrics.width > metrics.height
-            pages(proxy, metrics: metrics, insets: insets, isLandscape: isLandscape)
+            pages(proxy, metrics: metrics, insets: insets, pinned: pinned, isLandscape: isLandscape)
         }
-        .background { CoverWash(image: backdrop, brightness: NowPlayingCovers.brightness(of: backdrop)) }
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets in
+            if !isMoved { restInsets = insets }
+        }
+        .background {
+            CoverWash(image: backdrop, brightness: NowPlayingCovers.brightness(of: backdrop), pinnedInsets: pinned)
+        }
         .overlay(alignment: .bottom) {
             // The root view's toasts stay behind this screen. Beside the app on the Duo it's in the root
             // view's own window, under its toasts, so they aren't drawn twice (C32).
@@ -163,7 +174,13 @@ struct NowPlayingView: View {
     }
 
     /// The three pages side by side, which swipe: the player, the lyrics and the queue.
-    private func pages(_ proxy: GeometryProxy, metrics: NowPlayingMetrics, insets: EdgeInsets, isLandscape: Bool) -> some View {
+    private func pages(
+        _ proxy: GeometryProxy,
+        metrics: NowPlayingMetrics,
+        insets: EdgeInsets,
+        pinned: EdgeInsets?,
+        isLandscape: Bool
+    ) -> some View {
         ScrollView(.horizontal) {
             HStack(spacing: 0) {
                 Group {
@@ -195,7 +212,7 @@ struct NowPlayingView: View {
         .scrollIndicators(.hidden)
         // Paging goes by the scroll view's own width, so it spans the screen and each page keeps
         // clear of landscape's margins itself.
-        .ignoresSafeArea(.container, edges: .horizontal)
+        .nowPlayingCovers(.container, edges: .horizontal, pinned: pinned)
         // The queue runs up behind the top bar.
         .scrollClipDisabled()
         .overlay(alignment: .top) { topBar(metrics, insets: insets, isLandscape: isLandscape) }
