@@ -217,12 +217,12 @@ struct PlaylistView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.secondaryText)
                 .lineLimit(1)
-            PlayShuffleRow(songs: songs)
-                .padding(.top, 16)
-            if showsFilter, mode != .reordering {
-                SongFilterField(placeholder: "Filter songs...", text: $query)
-                    .padding(.top, 12)
+            // (One piece with the filter under it, which slides: D279 (4).)
+            VStack(spacing: 0) {
+                PlayShuffleRow(songs: songs)
+                SlidingFilter(isShown: showsFilter && mode != .reordering, placeholder: "Filter songs...", text: $query)
             }
+            .padding(.top, 16)
         }
     }
 
@@ -238,7 +238,7 @@ struct PlaylistView: View {
                 ForEach(missingRows, id: \.self) { row in
                     switch row {
                     case .song(let index):
-                        songRow(songs, index: index, position: index, shown: songs, id: ids[index])
+                        songRow(songs, index: index, id: ids[index])
                     case .missing(let entry):
                         MissingSongRow(entry: entry, isChecking: checkingEntry == entry.id) { check(entry) }
                             .modifier(SwipeToRemove(systemImage: "minus.circle", actionName: "Forget") { forget(entry) })
@@ -251,8 +251,9 @@ struct PlaylistView: View {
     }
 
     @ViewBuilder
-    private func songRow(_ songs: [Song], index: Int, position: Int, shown: [Song], id: String) -> some View {
-        let row = SongRow(song: songs[index], list: shown, index: position)
+    /// A tap plays the whole playlist from that song, filtered or not (C85).
+    private func songRow(_ songs: [Song], index: Int, id: String) -> some View {
+        let row = SongRow(song: songs[index], list: songs, index: index)
         if canEditSongs {
             row.modifier(SwipeToRemove(systemImage: "trash") { remove(at: index) })
                 .id(id)
@@ -263,11 +264,10 @@ struct PlaylistView: View {
 
     private func plainSongRows(_ songs: [Song]) -> some View {
         let indexes = DetailLogic.filteredIndexes(songs, query: query)
-        let shown = indexes.map { songs[$0] }
         let ids = PlaylistEditing.rowIDs(songs)
         return LazyVStack(spacing: 0) {
-            ForEach(Array(indexes.enumerated()), id: \.element) { position, index in
-                songRow(songs, index: index, position: position, shown: shown, id: ids[index])
+            ForEach(indexes, id: \.self) { index in
+                songRow(songs, index: index, id: ids[index])
             }
         }
     }

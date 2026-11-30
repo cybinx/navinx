@@ -35,6 +35,19 @@ import Testing
         #expect(stream.failed)
     }
 
+    /// C105 (D284): the next song is fetched once every byte of the current one has reached the player.
+    @Test func progressIsCompleteOnlyWithEveryByte() {
+        var progress = FeedProgress()
+        #expect(!progress.isComplete)
+        progress.add(0..<2, total: 1000)
+        progress.add(500..<1000, total: 1000)
+        #expect(!progress.isComplete)
+        progress.add(2..<300, total: nil)
+        #expect(!progress.isComplete && progress.ranges.count == 2)
+        progress.add(300..<500, total: nil)
+        #expect(progress.isComplete && progress.ranges == [0..<1000])
+    }
+
     @Test func theLimitFitsAnyRealSong() {
         // Three and a half hours at 320 kbps.
         #expect(WholeStream.limit >= 320_000 / 8 * 3 * 3600 + 320_000 / 8 * 1800)
@@ -126,7 +139,7 @@ private let stream = URL(string: "https://music.example.com/rest/stream?id=a")!
         let second = makeLoad(cancelled, connections)
         queue.sync {
             first.start()
-            #expect(connections.handlers[0].received(response(503)) == .cancel)
+            #expect(connections.handlers[0].received(response(404)) == .cancel)
             connections.handlers[0].finished(URLError(.cancelled))
             #expect(refused.isFinished && refused.error != nil)
             second.start()
@@ -137,6 +150,55 @@ private let stream = URL(string: "https://music.example.com/rest/stream?id=a")!
         queue.sync {
             #expect(connections.requests.count == 2)
             #expect(!cancelled.isFinished)
+        }
+    }
+
+    /// C105 (D284): the gateway's 502, 503 and 504 are tried again, from the byte reached, like a drop.
+    @Test func aGatewaysBadAnswerIsTriedAgain() async {
+        let connections = FakeConnections(queue: queue)
+        let target = FakeTarget(start: 0, end: 1000)
+        let load = makeLoad(target, connections)
+        queue.sync {
+            load.start()
+            _ = connections.handlers[0].received(partial("bytes 0-999/5000"))
+            connections.handlers[0].received(Data(count: 100))
+            connections.handlers[0].finished(URLError(.networkConnectionLost))
+        }
+        #expect(await until(queue) { connections.requests.count == 2 })
+        queue.sync {
+            #expect(connections.handlers[1].received(response(502)) == .cancel)
+            connections.handlers[1].finished(URLError(.cancelled))
+            #expect(!target.isFinished)
+        }
+        #expect(await until(queue) { connections.requests.count == 3 })
+        queue.sync {
+            #expect(connections.requests[2].value(forHTTPHeaderField: "Range") == "bytes=100-999")
+            _ = connections.handlers[2].received(partial("bytes 100-999/5000"))
+            connections.handlers[2].received(Data(count: 900))
+            connections.handlers[2].finished(nil)
+            #expect(target.isFinished && target.error == nil && target.received.count == 1000)
+        }
+    }
+
+    @Test func aGatewayThatKeepsFailingGivesUpAfterTheWindow() async {
+        let connections = FakeConnections(queue: queue)
+        let target = FakeTarget(start: 0, end: 100)
+        let load = makeLoad(target, connections, waits: [0.02], window: 0.3)
+        queue.sync { load.start() }
+        // Each try answered 503 by the gateway.
+        var answered = 0
+        let gaveUp = await until(queue) {
+            while answered < connections.handlers.count {
+                _ = connections.handlers[answered].received(response(503))
+                connections.handlers[answered].finished(URLError(.cancelled))
+                answered += 1
+            }
+            return target.isFinished
+        }
+        #expect(gaveUp)
+        queue.sync {
+            #expect(connections.requests.count > 2)
+            #expect(target.error != nil)
         }
     }
 

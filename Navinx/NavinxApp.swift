@@ -189,13 +189,37 @@ struct NavinxApp: App {
 ///   (the simulator can't show the car's display). Read-only: nothing plays. No names from the library.
 enum UITestHooks {
     static let stillVolume = ProcessInfo.processInfo.arguments.contains("-UITestStillVolume")
+    /// C104 (`-UITestDumpCover`): where now playing's backdrop is drawn beside the app, in the window, as its page
+    /// last drew it; nil while it isn't shown.
+    @MainActor static var playerBackdrop: CGRect?
+    /// `-UITestPaintHosts` (C104, for films): the containers' own backgrounds in loud colours (the window red, the
+    /// root's view green, the tabs' holder cyan, their host magenta), so a frame that leaves one bare shows which.
+    static let paintsHosts = ProcessInfo.processInfo.arguments.contains("-UITestPaintHosts")
 
     @MainActor
     static func foldIfAsked(player: PlayerModel, chrome: DuoChrome) async {
-        guard ProcessInfo.processInfo.arguments.contains("-UITestDuoFoldCycle") else { return }
+        let arguments = ProcessInfo.processInfo.arguments
+        let reverses = arguments.contains("-UITestDuoFoldReverse")
+        guard reverses || arguments.contains("-UITestDuoFoldCycle") else { return }
         while player.currentSong == nil {
             try? await Task.sleep(for: .milliseconds(200))
             if Task.isCancelled { return }
+        }
+        // `-UITestDuoFoldReverse` (C103, for films): 5 s after the song is there, the mini-player's fold (or, with the
+        // page scrolled and the circle out, its unfold) is turned round a quarter of a second in; 3 s later it runs
+        // whole, and 3 s after that its way back is turned round the same way, then runs whole.
+        if reverses {
+            try? await Task.sleep(for: .seconds(5))
+            let startsFolded = chrome.isFolded
+            func away() { if startsFolded { chrome.unfold() } else { chrome.fold() } }
+            func back() { if startsFolded { chrome.fold() } else { chrome.unfold() } }
+            let steps: [(wait: Double, move: () -> Void)] = [(0, away), (0.25, back), (3, away), (3, back), (0.25, away), (3, back)]
+            for step in steps {
+                try? await Task.sleep(for: .seconds(step.wait))
+                if Task.isCancelled { return }
+                step.move()
+            }
+            return
         }
         for step in 0..<4 {
             try? await Task.sleep(for: .seconds(step == 0 ? 2 : 3))
@@ -207,17 +231,235 @@ enum UITestHooks {
     static func openPlayerIfAsked(player: PlayerModel, nowPlaying: PlayerOpening) async {
         let arguments = ProcessInfo.processInfo.arguments
         let cycles = arguments.contains("-UITestPlayerCycle")
+        // C103: with `-UITestProbeNow` the per-frame logs (`-UITestDumpTabs`, `-UITestDumpTitles`) run from the
+        // launch, for a walk by hand or by a UI test rather than this cycle.
+        if arguments.contains("-UITestProbeNow") { TitleProbe.startIfAsked() }
         guard cycles || arguments.contains("-UITestOpenPlayer") else { return }
         while player.currentSong == nil {
             try? await Task.sleep(for: .milliseconds(200))
             if Task.isCancelled { return }
         }
         try? await Task.sleep(for: .seconds(2))
+        dumpTitlesIfAsked("rest-full")
+        TitleProbe.startIfAsked()
         nowPlaying.open()
         guard cycles else { return }
         for step in 0..<3 {
             try? await Task.sleep(for: .seconds(3))
+            dumpTitlesIfAsked(step.isMultiple(of: 2) ? "rest-split" : "rest-full")
             if step.isMultiple(of: 2) { nowPlaying.close() } else { nowPlaying.open() }
+        }
+    }
+
+    /// `-UITestDumpTitles` (C98): every view drawing the word "Navinx" (a label's text, a text layer's string,
+    /// or an accessibility label), with its class, its holders and its frame in the window, logged under `tag`.
+    @MainActor
+    static func dumpTitlesIfAsked(_ tag: String) {
+        guard ProcessInfo.processInfo.arguments.contains("-UITestDumpTitles") else { return }
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        for window in windows {
+            func visit(_ view: UIView) {
+                let text = (view as? UILabel)?.text ?? (view.layer as? CATextLayer)?.string as? String
+                if text == "Navinx" || (text == nil && view.accessibilityLabel == "Navinx") {
+                    var chain: [String] = []
+                    var holder = view.superview
+                    while let current = holder, chain.count < 14 {
+                        chain.append("\(type(of: current))\(current.isHidden ? "(h)" : "")\(current.alpha < 0.99 ? "(a\(current.alpha))" : "")")
+                        holder = current.superview
+                    }
+                    let frame = view.convert(view.bounds, to: window)
+                    // C99: the traits and the window's size and safe area, which decide how the bar lays its title out.
+                    let traits = view.traitCollection
+                    let insets = window.safeAreaInsets
+                    NSLog("TitleDump %@ win=%@ %@ hidden=%d alpha=%.2f frame=%@ size=%@ h=%d v=%d insets=%.0f,%.0f,%.0f,%.0f chain=%@",
+                          tag, "\(type(of: window))", "\(type(of: view))", view.isHidden ? 1 : 0, view.alpha,
+                          NSCoder.string(for: frame), NSCoder.string(for: window.bounds.size),
+                          traits.horizontalSizeClass.rawValue, traits.verticalSizeClass.rawValue,
+                          insets.top, insets.left, insets.bottom, insets.right, chain.joined(separator: " < "))
+                }
+                view.subviews.forEach(visit)
+            }
+            visit(window)
+        }
+    }
+
+    /// C99: with `-UITestDumpTitles`, every frame the "Navinx" labels' drawn frames (presentation layers, in the
+    /// window) and the split's value are logged as `TitleFrame` lines whenever one changes.
+    @MainActor
+    final class TitleProbe: NSObject {
+        private static var probe: TitleProbe?
+        private var link: CADisplayLink?
+        private var last = ""
+
+        static func startIfAsked() {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard probe == nil, arguments.contains("-UITestDumpTitles") || arguments.contains("-UITestDumpTabs")
+                    || arguments.contains("-UITestDumpCover") else { return }
+            let probe = TitleProbe()
+            let link = CADisplayLink(target: probe, selector: #selector(tick))
+            link.add(to: .main, forMode: .common)
+            probe.link = link
+            self.probe = probe
+        }
+
+        private var lastTabs = ""
+
+        /// A tab button's name: its label's text, or its symbol's.
+        private static func tabName(_ button: UIView) -> String {
+            var found: String?
+            func visit(_ view: UIView) {
+                guard found == nil else { return }
+                if let label = view as? UILabel, let text = label.text, !text.isEmpty { found = text; return }
+                if let image = (view as? UIImageView)?.image, let range = image.description.range(of: #"system: [^)]+"#, options: .regularExpression) {
+                    found = String(image.description[range].dropFirst(8))
+                    return
+                }
+                view.subviews.forEach(visit)
+            }
+            visit(button)
+            return found ?? "?"
+        }
+
+        /// C100: with `-UITestDumpTabs`, every frame each tab's drawn centre (presentation layers, in the window), by
+        /// its label, the first visible button of each, as `TabFrame` lines whenever one changes.
+        private func logTabs(in windows: [UIWindow]) {
+            var parts: [String] = []
+            // C103: where UIKit has each tab laid out (no transforms, the train's own left out), beside where it's drawn.
+            var laidOut: [String] = []
+            var icons: [String] = []
+            var seen: Set<String> = []
+            for window in windows {
+                guard let space = window.layer.presentation() else { continue }
+                func visit(_ view: UIView) {
+                    guard !view.isHidden, view.alpha > 0.01 else { return }
+                    if view is UIControl, String(describing: type(of: view)) == "_UITabButton" {
+                        let name = Self.tabName(view)
+                        guard !seen.contains(name) else { return }
+                        seen.insert(name)
+                        let drawn = view.layer.presentation() ?? view.layer
+                        let frame = drawn.convert(drawn.bounds, to: space)
+                        parts.append(String(format: "%@ %.1f,%.1f", name, frame.midX, frame.midY))
+                        let rest = SplitTrain.layoutCentre(view, in: window)
+                        laidOut.append(String(format: "%.1f,%.1f", rest.x, rest.y))
+                        // The icon itself (the button's middle isn't the icon's where its name stands beside it), and
+                        // how much of its name shows.
+                        var icon: UIView?, title: UIView?
+                        func find(_ sub: UIView) {
+                            if icon == nil, sub is UIImageView, !sub.isHidden { icon = sub }
+                            if title == nil, sub is UILabel, !sub.isHidden { title = sub }
+                            sub.subviews.forEach(find)
+                        }
+                        find(view)
+                        if let icon {
+                            let drawnIcon = icon.layer.presentation() ?? icon.layer
+                            let at = drawnIcon.convert(drawnIcon.bounds, to: space)
+                            icons.append(String(format: "%.1f,%.1f,%.2f", at.midX, at.midY, title?.alpha ?? -1))
+                        }
+                        return
+                    }
+                    view.subviews.forEach(visit)
+                }
+                visit(window)
+            }
+            // (C104 part 2: while a train runs the icons seen are its pictures, at the cars' places.)
+            if let riding = SplitTrain.current?.ridingCentres(), riding.count == icons.count {
+                icons = zip(icons, riding).map { old, at in
+                    String(format: "%.1f,%.1f,%@", at.x, at.y, String(old.split(separator: ",").last ?? "-1"))
+                }
+            }
+            var bar = ""
+            if let tabBar = UIKitTabBar.controller?.tabBar {
+                let transform = tabBar.layer.sublayerTransform
+                bar = String(format: " bar=%.1fx%.1f s=%.3f", tabBar.bounds.width, tabBar.bounds.height, transform.m11)
+            }
+            let line = parts.joined(separator: " | ") + String(format: " p=%.3f", DuoSplitChrome.lastProgress) + bar
+                + " lay=" + laidOut.joined(separator: ";") + " icon=" + icons.joined(separator: ";")
+            guard line != lastTabs else { return }
+            lastTabs = line
+            NSLog("TabFrame t=%.4f %@", CACurrentMediaTime(), line)
+        }
+
+        private var lastCover = ""
+
+        /// C104: with `-UITestDumpCover`, every frame what covers the window, as `CoverFrame` lines whenever one
+        /// changes: the window's size and safe area, then each container's drawn frame in it (presentation layers): the
+        /// root's view, the tabs' holder and host (`OverTabsStack`), the tab bar controller's view, the pages laid over
+        /// the tabs, and now playing's backdrop beside the app as its page draws it (`UITestHooks.playerBackdrop`),
+        /// with the split's value. `bare` lists the edges the app's own surfaces don't reach on that frame.
+        private func logCover(in windows: [UIWindow]) {
+            guard let tabs = UIKitTabBar.controller, let window = tabs.view.window, let space = window.layer.presentation() else { return }
+            func drawn(_ view: UIView?) -> String {
+                guard let view else { return "-" }
+                let layer = view.layer.presentation() ?? view.layer
+                let frame = layer.convert(layer.bounds, to: space)
+                return String(format: "%.1f,%.1f,%.1f,%.1f", frame.minX, frame.minY, frame.width, frame.height)
+            }
+            var holder: UIView? = tabs.view
+            while let current = holder, !(current.next is OverTabsHolder) { holder = current.superview }
+            let host = (holder?.next as? OverTabsHolder)?.tabs?.viewIfLoaded
+            let insets = window.safeAreaInsets
+            let player = UITestHooks.playerBackdrop
+            var bare: [String] = []
+            if let player, player.minX < window.bounds.maxX - 0.5 {
+                if player.maxX < window.bounds.maxX - 0.5 { bare.append(String(format: "right%.1f", window.bounds.maxX - player.maxX)) }
+                if player.minY > 0.5 { bare.append(String(format: "top%.1f", player.minY)) }
+                if player.maxY < window.bounds.maxY - 0.5 { bare.append(String(format: "bottom%.1f", window.bounds.maxY - player.maxY)) }
+            }
+            let line = String(format: "win=%.0fx%.0f safe=%.0f,%.0f,%.0f,%.0f root=%@ holder=%@ host=%@ tabs=%@ pages=%@ player=%@ p=%.3f bare=%@ back=%@",
+                              window.bounds.width, window.bounds.height, insets.top, insets.left, insets.bottom, insets.right,
+                              drawn(window.rootViewController?.view), drawn(holder), drawn(host), drawn(tabs.view),
+                              drawn(tabs.presentedViewController?.viewIfLoaded ?? host?.next.flatMap { ($0 as? UIViewController)?.presentedViewController?.viewIfLoaded }),
+                              player.map { String(format: "%.1f,%.1f,%.1f,%.1f", $0.minX, $0.minY, $0.width, $0.height) } ?? "-",
+                              DuoSplitChrome.lastProgress, bare.isEmpty ? "-" : bare.joined(separator: "+"),
+                              window.backgroundColor == nil ? "none" : "set")
+            guard line != lastCover else { return }
+            lastCover = line
+            NSLog("CoverFrame t=%.4f %@", CACurrentMediaTime(), line)
+        }
+
+        @objc private func tick() {
+            let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+            if ProcessInfo.processInfo.arguments.contains("-UITestDumpTabs") { logTabs(in: windows) }
+            if ProcessInfo.processInfo.arguments.contains("-UITestDumpCover") { logCover(in: windows) }
+            guard ProcessInfo.processInfo.arguments.contains("-UITestDumpTitles") else { return }
+            var parts: [String] = []
+            for window in windows {
+                guard let space = window.layer.presentation() else { continue }
+                func visit(_ view: UIView) {
+                    guard !view.isHidden else { return }
+                    if let label = view as? UILabel, label.text == "Navinx" {
+                        let drawn = label.layer.presentation() ?? label.layer
+                        let frame = drawn.convert(drawn.bounds, to: space)
+                        let holder = label.superview.map { "\(type(of: $0))" } ?? "-"
+                        parts.append(String(format: "%@ %.1f,%.1f %.1fx%.1f a=%.2f", holder, frame.minX, frame.minY,
+                                            frame.width, frame.height, drawn.opacity))
+                    }
+                    view.subviews.forEach(visit)
+                }
+                visit(window)
+            }
+            let line = parts.joined(separator: " | ") + String(format: " p=%.3f", DuoSplitChrome.lastProgress)
+            guard line != last else { return }
+            last = line
+            NSLog("TitleFrame t=%.3f %@", CACurrentMediaTime(), line)
+        }
+    }
+
+    /// `-UITestHingeThen <posture>` (C83): once now playing is open, the faked posture changes to that one, back,
+    /// and to it again (3 s, 4 s, 4 s), so a film shows the player carried across a fold and an unfold.
+    @MainActor
+    static func changeHingeIfAsked(nowPlaying: PlayerOpening, hinge: Binding<HingePosture>) async {
+        guard let then = HingePosture.launchArgument("-UITestHingeThen") else { return }
+        let first = HingePosture.launchArgument("-UITestHinge") ?? hinge.wrappedValue
+        while !nowPlaying.isPresented {
+            try? await Task.sleep(for: .milliseconds(200))
+            if Task.isCancelled { return }
+        }
+        for (wait, posture) in [(3, then), (4, first), (4, then)] {
+            try? await Task.sleep(for: .seconds(wait))
+            if Task.isCancelled { return }
+            NSLog("UITestHingeThen: %@", String(describing: posture))
+            withTransaction(\.disablesAnimations, true) { hinge.wrappedValue = posture }
         }
     }
 

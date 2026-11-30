@@ -108,7 +108,9 @@ enum UIKitTabBar {
     /// Nudges the visible page's scroll view as it arrives at its top, which unfolds the tab bar with the
     /// system's own animation. Does nothing for a page that can't scroll.
     static func expand() {
-        guard let scroll = pageScrollView() else { return }
+        // On the Duo nothing to unfold where the bar can't minimise (C92: beside its player the nudge only moved the
+        // page under the finger). Phones nudge as in 1.1 (C94).
+        guard !isDuo || minimizeBehavior != .never, let scroll = pageScrollView() else { return }
         // Only a scroll that arrives (a finger, or the momentum after it) is nudged: a page pushed or shown at
         // its top reports an arrival too, and the bar stays folded across a push (D80).
         let isTracking = scroll.isTracking
@@ -203,6 +205,10 @@ enum UIKitTabBar {
     /// before, which the first song or the Duo's rail may have changed meanwhile, and SwiftUI doesn't set
     /// an unchanged value again).
     static var minimizeBehavior: UITabBarController.MinimizeBehavior = .never
+
+    /// The iPhone Duo (a hinge reported, set by `MainTabView`): its changes on paths phones share stay off a
+    /// phone, which keeps 1.1's (C94, D275).
+    static var isDuo = false
 
     /// After `delay` (a fold still on its way, unreported), if the bar is folded and the visible page is at
     /// rest at its top, flips it open.
@@ -409,18 +415,6 @@ enum UIKitTabBar {
         return found
     }
 
-    /// Whether a finger is on the visible page's scroll view.
-    static var isPageTracking: Bool { pageScrollView()?.isTracking ?? false }
-
-    /// Waits while a finger is on the visible page (at most `limit`): the root view's overlay doesn't draw
-    /// while a page's scroll view tracks a finger (measured in C26), so an animation there waits for it.
-    static func waitForFingerUp(limit: Duration = .seconds(10)) async {
-        let deadline = ContinuousClock.now + limit
-        while isPageTracking, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(40))
-        }
-    }
-
     /// The tab bar's bottom accessory (the mini-player's capsule) in the window, read now: UIKit moves it
     /// without SwiftUI's geometry hearing of it, so a frame measured earlier can be stale (C26).
     static func accessoryFrame() -> CGRect? {
@@ -437,6 +431,11 @@ enum UIKitTabBar {
         guard let content = tabs.bottomAccessory?.contentView, let holder = content.superview,
               holder.subviews.count == 1, holder !== tabs.view, !tabs.tabBar.isDescendant(of: holder) else { return nil }
         return holder
+    }
+
+    /// `accessoryHolder`, read now: the Duo's fold makes it transparent so its drop can leave at once (C82).
+    static func accessoryHolderNow() -> UIView? {
+        controller.flatMap(accessoryHolder(in:))
     }
 
     /// Whether the accessory is drawn where its frame says: no layer between it and the window is still on its
@@ -461,20 +460,41 @@ enum UIKitTabBar {
     /// told by their kind: UIKit's tab button control (`_UITabButton` on iOS 27.2), not the toolbar's bar
     /// buttons above it. Hidden ones (the folded layout's Search circle) don't count. Nil if none is laid out.
     static func railTopButtonFrame() -> CGRect? {
+        railTopButton()?.frame
+    }
+
+    private static func railTopButton() -> (view: UIView, frame: CGRect)? {
         guard let tabs = controller, let window = tabs.view.window else { return nil }
         let strip = window.bounds.width - window.safeAreaInsets.right
-        var top: CGRect?
+        var top: (view: UIView, frame: CGRect)?
         func visit(_ view: UIView) {
             guard view.window != nil, !view.isHidden, view.alpha > 0.01 else { return }
             if view is UIControl, String(describing: type(of: view)).contains("TabButton") {
                 let frame = view.convert(view.bounds, to: window)
-                if frame.midX > strip, frame.minY < top?.minY ?? .infinity { top = frame }
+                if frame.midX > strip, frame.minY < top?.frame.minY ?? .infinity { top = (view, frame) }
                 return
             }
             view.subviews.forEach(visit)
         }
         visit(tabs.view)
         return top
+    }
+
+    /// Whether the rail's top tab stands still where its frame says (C104, D280 (8)): no layer from it up to the window
+    /// is on its way anywhere (a held tab's lens, the train's landing, the tabs sliding aside under Settings). A frame
+    /// read while one is put the circle beside the rail's real place until the next reading.
+    static func railIsAtRest() -> Bool {
+        guard let button = railTopButton()?.view, SplitTrain.current == nil else { return false }
+        var layer: CALayer? = button.layer
+        while let current = layer {
+            if current.animationKeys()?.isEmpty == false { return false }
+            if let shown = current.presentation() {
+                let moved = abs(shown.position.x - current.position.x) > 0.5 || abs(shown.position.y - current.position.y) > 0.5
+                if moved || shown.bounds.size != current.bounds.size { return false }
+            }
+            layer = current.superlayer
+        }
+        return true
     }
 
     static var controller: UITabBarController? {

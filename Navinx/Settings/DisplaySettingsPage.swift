@@ -138,10 +138,14 @@ private struct LookEditor: View {
                 }
             }
             editorRow("swatchpalette.fill", color: Color(hex: 0xFF9500), label: "Accent color") {
-                HStack(spacing: 10) {
-                    ForEach(AppearanceModel.Accent.allCases) { accent in
-                        accentCircle(accent)
+                // The row as before where it fits; beside the Duo's column on the narrow cover display it
+                // scrolls sideways instead of widening the page past its edges (C102).
+                ViewThatFits(in: .horizontal) {
+                    accentCircles
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        accentCircles.padding(6)
                     }
+                    .padding(-6)
                 }
             }
         }
@@ -149,6 +153,14 @@ private struct LookEditor: View {
         .padding(.top, 16)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var accentCircles: some View {
+        HStack(spacing: 10) {
+            ForEach(AppearanceModel.Accent.allCases) { accent in
+                accentCircle(accent)
+            }
+        }
     }
 
     private func editorRow(_ systemImage: String, color: Color, label: String, @ViewBuilder content: () -> some View) -> some View {

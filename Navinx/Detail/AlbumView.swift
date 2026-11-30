@@ -12,6 +12,9 @@ struct AlbumView: View {
     @Environment(DownloadModel.self) private var downloads
     @Environment(SmartDownloads.self) private var smartDownloads
     @Environment(LibraryModel.self) private var library
+    @Environment(DuoChrome.self) private var duoChrome
+    @Environment(\.sideInsets) private var sideInsets
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var album: Album?
     @State private var isLoading = true
     /// The first load failed for a reason other than the album being gone.
@@ -84,9 +87,9 @@ struct AlbumView: View {
                     header(album, isSmall: isSmall)
                         .padding(.horizontal, 20)
                     LazyVStack(spacing: 0) {
-                        let shown = DetailLogic.filter(album.songs, query: query)
-                        ForEach(Array(shown.enumerated()), id: \.element.id) { index, song in
-                            SongRow(song: song, list: shown, index: index, showsArtwork: false, showsArtist: false, showsTrackNumber: true, height: 58)
+                        // A tap plays the whole album from that song, filtered or not (C85).
+                        ForEach(DetailLogic.filteredIndexes(album.songs, query: query), id: \.self) { index in
+                            SongRow(song: album.songs[index], list: album.songs, index: index, showsArtwork: false, showsArtist: false, showsTrackNumber: true, height: 58)
                         }
                     }
                 }
@@ -110,23 +113,28 @@ struct AlbumView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Palette.secondaryText)
                 .lineLimit(1)
-            PlayShuffleRow(songs: album.songs)
-                .padding(.top, 16)
-            if showsFilter {
-                SongFilterField(placeholder: "Filter tracks...", text: $query)
-                    .padding(.top, 12)
+            // (One piece with the filter under it, which slides: D279 (4).)
+            VStack(spacing: 0) {
+                PlayShuffleRow(songs: album.songs)
+                SlidingFilter(isShown: showsFilter, placeholder: "Filter tracks...", text: $query)
             }
+            .padding(.top, 16)
         }
         .padding(.bottom, 24)
     }
 
+    /// On the Duo's cover display upright, the strip's buttons fold into Search while the mini-player's
+    /// circle is out, and spread out again at the top of the page (C86, D267; `StripButtons`).
     @ToolbarContentBuilder
     private func toolbar(_ album: Album) -> some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
+        StripButtons(
+            isFolded: duoChrome.stripIsFolded(hasRail: sideInsets.hasRail, isLandscape: verticalSizeClass == .compact),
+            showButtons: duoChrome.unfold
+        ) {
             Button("Search in album", systemImage: showsFilter ? "magnifyingglass.circle.fill" : "magnifyingglass") {
-                showsFilter.toggle()
-                if !showsFilter { query = "" }
+                toggleFilter()
             }
+        } rest: {
             Menu("More options", systemImage: "ellipsis.circle") {
                 Button("Add all to queue", systemImage: "text.badge.plus") {
                     player.queueUpAll(album.songs, toasts: toasts)
@@ -134,13 +142,23 @@ struct AlbumView: View {
                 BatchItems(source: .album(album))
             }
             if account.client != nil {
-                Button(album.starred ? "Remove from Favorites" : "Add to Favorites", systemImage: album.starred ? "heart.fill" : "heart") {
-                    Task { await toggleFavorite() }
-                }
-                .tint(album.starred ? Palette.accent : nil)
+                favoriteButton(album)
                 CollectionDownloadButton(target: .album(album))
             }
         }
+    }
+
+    /// (The list is whole again at once; the field slides away, D279 (4).)
+    private func toggleFilter() {
+        showsFilter.toggle()
+        if !showsFilter { query = "" }
+    }
+
+    private func favoriteButton(_ album: Album) -> some View {
+        Button(album.starred ? "Remove from Favorites" : "Add to Favorites", systemImage: album.starred ? "heart.fill" : "heart") {
+            Task { await toggleFavorite() }
+        }
+        .tint(album.starred ? Palette.accent : nil)
     }
 
     /// Flutter `_toggleLike`: the heart changes at once and changes back on failure.

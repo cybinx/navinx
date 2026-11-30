@@ -97,6 +97,20 @@ final class AppearanceModel {
             window.overrideUserInterfaceStyle = theme.interfaceStyle
             window.tintColor = UIColor(accent.color)
         }
+        // C104 (D280 (2)): on the Duo the app's own window has the page's background, so whatever a frame of split
+        // view's motion leaves bare (a container narrower than the window for a frame) is the page's colour, never
+        // the window's black. Only the window that holds the tabs: the scene's other windows are see-through overlays
+        // (given a background, one of them covered the whole app: a blank screen as Settings opened, filmed). Phones
+        // as in 1.1.
+        if UIKitTabBar.isDuo, let window = UIKitTabBar.controller?.view.window {
+            window.backgroundColor = UIColor(Palette.background)
+            #if DEBUG
+            if UITestHooks.paintsHosts {
+                window.backgroundColor = .red
+                window.rootViewController?.view.backgroundColor = .green
+            }
+            #endif
+        }
     }
 }
 

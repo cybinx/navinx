@@ -49,8 +49,9 @@ final class FilmUITests: XCTestCase {
         mark("end")
     }
 
-    /// The Duo's cover display: a drag that folds the mini-player into the circle, a tap that brings it
-    /// back, a fold and the page's top bringing it back; then landscape's small capsule.
+    /// The Duo's cover display: a drag that folds the mini-player into the circle, a tap that opens now
+    /// playing out of it and its close back in (C82), and the page's top bringing it back; then landscape's
+    /// small capsule.
     @MainActor
     func testDuoMelt() throws {
         try launch([])
@@ -62,11 +63,12 @@ final class FilmUITests: XCTestCase {
         let circle = app.buttons["duoPlayerBarCircle"]
         XCTAssert(circle.waitForExistence(timeout: 5), "the drag didn't fold the mini-player")
         sleep(2)
-        mark("unfold by tap")
+        // C82: a tap opens now playing out of the circle; the chevron closes it back in.
+        mark("open by tap")
         circle.tap()
         sleep(2)
-        mark("fold by flick")
-        app.swipeUp(velocity: .fast)
+        mark("close into the circle")
+        app.buttons["nowPlayingClose"].tap()
         sleep(2)
         mark("unfold at the top")
         for _ in 0..<4 { app.swipeDown(velocity: .fast) }

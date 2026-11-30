@@ -29,6 +29,9 @@ final class StreamFeeder: NSObject, AVAssetResourceLoaderDelegate, @unchecked Se
     /// Set when a load gave up on the network, or the whole stream broke off (C68): the player's failure
     /// is then a network one, whatever error the system wraps it in. Read on the main actor.
     private let networkTrouble = Mutex(false)
+    /// C105 (D284): what the player has been sent, and whether a load ended in an error. The player keeps
+    /// "playing" past the end of a stream whose load gave up, so the engine asks; read on the main actor.
+    private let progress = Mutex(FeedProgress())
 
     init(source: URL, session: any FeedConnections = FeedSession.shared, retry: FeedRetry = .standard) {
         self.source = source
@@ -63,6 +66,31 @@ final class StreamFeeder: NSObject, AVAssetResourceLoaderDelegate, @unchecked Se
 
     fileprivate func noteNetworkTrouble() {
         networkTrouble.withLock { $0 = true }
+    }
+
+    /// Whether every byte of `asset`'s song has reached the player (C105: the next song is fetched only
+    /// then). Nil for an asset the app doesn't feed.
+    static func isComplete(_ asset: AVAsset) -> Bool? {
+        (objc_getAssociatedObject(asset, &holder) as? StreamFeeder)?.progress.withLock { $0.isComplete }
+    }
+
+    /// Whether one of `asset`'s loads ended in an error: its stream may stop short of the song's end.
+    static func gaveUp(_ asset: AVAsset) -> Bool {
+        (objc_getAssociatedObject(asset, &holder) as? StreamFeeder)?.progress.withLock { $0.gaveUp } ?? false
+    }
+
+    fileprivate func noteDelivered(_ range: Range<Int64>, total: Int64?) {
+        progress.withLock { $0.add(range, total: total) }
+    }
+
+    fileprivate func noteWhole(length: Int64?) {
+        progress.withLock {
+            if let length { $0.add(0..<length, total: length) } else { $0.gaveUp = true }
+        }
+    }
+
+    fileprivate func noteGaveUp() {
+        progress.withLock { $0.gaveUp = true }
     }
 
     // MARK: The loader
@@ -236,6 +264,13 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
     private var droppedAt: Date?
     private var attempts = 0
     private var pendingTry: DispatchWorkItem?
+    /// The last answer was the gateway's 502, 503 or 504: its end brings a new try.
+    private var answeredByGateway = false
+    #if DEBUG
+    private var droppedForTest = false
+    #endif
+    /// The gateway's answers when it can't reach the server (C73 counts them as the server not answering).
+    static let gatewayTrouble: Set<Int> = [502, 503, 504]
 
     init(
         request: any FeedTarget, source: URL, connections: any FeedConnections, retry: FeedRetry = .standard,
@@ -271,6 +306,13 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
             urlRequest.setValue("bytes=0-1", forHTTPHeaderField: "Range")
         }
         generation = connections.generation
+        #if DEBUG
+        if FeedDrop.refuses(source) {
+            task = nil
+            queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.finished(URLError(.notConnectedToInternet)) }
+            return
+        }
+        #endif
         task = connections.start(urlRequest, handler: self)
     }
 
@@ -284,6 +326,12 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
     }
 
     func received(_ response: URLResponse) -> URLSession.ResponseDisposition {
+        if let http = response as? HTTPURLResponse, Self.gatewayTrouble.contains(http.statusCode), !cancelled {
+            // C105 (D284): the gateway couldn't reach the server (its tunnel mid-handover): tried again within
+            // the window, as a dropped connection is, once this answer's end comes.
+            answeredByGateway = true
+            return .cancel
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 || http.statusCode == 206 else {
             finish(URLError(.badServerResponse))
             return .cancel
@@ -337,6 +385,20 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
         }
         guard !done, !cancelled, request.feedRange != nil else { return }
         var data = data
+        #if DEBUG
+        if droppedForTest { return }
+        if let kept = FeedDrop.cut(source, reached: reached, count: data.count) {
+            data = data.prefix(kept)
+            if !data.isEmpty {
+                request.feedSend(data)
+                feeder?.noteDelivered(reached..<(reached + Int64(data.count)), total: total)
+                reached += Int64(data.count)
+            }
+            droppedForTest = true
+            task?.cancel()
+            return
+        }
+        #endif
         if skip > 0 {
             let cut = Int(min(Int64(data.count), skip))
             skip -= Int64(cut)
@@ -344,6 +406,7 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
             if data.isEmpty { return }
         }
         request.feedSend(data)
+        feeder?.noteDelivered(reached..<(reached + Int64(data.count)), total: total)
         reached += Int64(data.count)
         // Coming again: a later drop gets a window of its own.
         droppedAt = nil
@@ -351,9 +414,26 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
     }
 
     func finished(_ error: (any Error)?) {
+        #if DEBUG
+        var error = error
+        if droppedForTest {
+            droppedForTest = false
+            error = URLError(.networkConnectionLost)
+        }
+        #endif
+        if answeredByGateway, whole == nil, !done {
+            answeredByGateway = false
+            guard !cancelled else {
+                finish(error)
+                return
+            }
+            tryAgain(after: URLError(.badServerResponse))
+            return
+        }
         if let whole {
             if let error, NetworkTrouble.isNetwork(error) { feeder?.noteNetworkTrouble() }
             whole.finished(error)
+            feeder?.noteWhole(length: whole.failed ? nil : Int64(whole.count))
             return
         }
         guard !done else { return }
@@ -420,6 +500,7 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
         pendingTry = nil
         feeder?.finished(self)
         guard !cancelled else { return }
+        if error != nil { feeder?.noteGaveUp() }
         request.feedFinish(error)
     }
 }
@@ -645,3 +726,61 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
         handlers.removeValue(forKey: ObjectIdentifier(task))?.finished(error)
     }
 }
+
+/// What a feeder has sent the player (C105, D284): the byte ranges, merged, against the song's length.
+struct FeedProgress: Sendable, Equatable {
+    private(set) var ranges: [Range<Int64>] = []
+    private(set) var total: Int64?
+    /// A load ended in an error (it gave up, or the server's answer was refused).
+    var gaveUp = false
+
+    mutating func add(_ range: Range<Int64>, total: Int64?) {
+        if let total { self.total = total }
+        guard !range.isEmpty else { return }
+        var merged = range
+        var kept: [Range<Int64>] = []
+        for existing in ranges {
+            if existing.upperBound < merged.lowerBound || existing.lowerBound > merged.upperBound {
+                kept.append(existing)
+            } else {
+                merged = min(existing.lowerBound, merged.lowerBound)..<max(existing.upperBound, merged.upperBound)
+            }
+        }
+        kept.append(merged)
+        ranges = kept.sorted { $0.lowerBound < $1.lowerBound }
+    }
+
+    /// Every byte of the song has been sent.
+    var isComplete: Bool {
+        guard let total, total > 0, ranges.count == 1, let only = ranges.first else { return false }
+        return only.lowerBound == 0 && only.upperBound >= total
+    }
+}
+
+#if DEBUG
+/// Debug builds only (C105): `-UITestFeedDrop <byte> <seconds>` cuts the first fed song's stream at that byte
+/// as a lost connection, and refuses that song's requests for that long, as an outage on the road does.
+enum FeedDrop {
+    private static let setting: (byte: Int64, seconds: TimeInterval)? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-UITestFeedDrop"), index + 2 < arguments.count,
+              let byte = Int64(arguments[index + 1]), let seconds = TimeInterval(arguments[index + 2]) else { return nil }
+        return (byte, seconds)
+    }()
+    private static let state = Mutex<(source: URL?, until: Date?)>((nil, nil))
+
+    /// How many of `count` bytes from `reached` still go through, when this is where the cut falls.
+    static func cut(_ source: URL, reached: Int64, count: Int) -> Int? {
+        guard let setting else { return nil }
+        return state.withLock { state in
+            guard state.source == nil, reached < setting.byte, reached + Int64(count) > setting.byte else { return nil }
+            state = (source, Date().addingTimeInterval(setting.seconds))
+            return Int(setting.byte - reached)
+        }
+    }
+
+    static func refuses(_ source: URL) -> Bool {
+        state.withLock { $0.source == source && ($0.until.map { Date() < $0 } ?? false) }
+    }
+}
+#endif

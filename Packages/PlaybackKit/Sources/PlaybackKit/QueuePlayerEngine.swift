@@ -13,6 +13,13 @@ public final class QueuePlayerEngine: AudioEngine {
     private var player = AVQueuePlayer()
     private var current: Tracked?
     private var next: Tracked?
+    /// The song lined up next, not yet handed to the player: it waits for the current song to be fetched
+    /// (C105, D284; `NextLineUp`).
+    private var pendingNext: URL?
+    /// A streamed song whose data ran out while the player says it's playing (C105, D284).
+    private var starvation = StreamStarvation()
+    private let wallClock = ContinuousClock()
+    private lazy var wallStart = wallClock.now
     private var observers: [NSKeyValueObservation] = []
     nonisolated(unsafe) private var timeObserver: Any?
 
@@ -34,6 +41,7 @@ public final class QueuePlayerEngine: AudioEngine {
         let item: AVPlayerItem
         let observers: [NSKeyValueObservation]
         let failureObserver: any NSObjectProtocol
+        let stallObserver: any NSObjectProtocol
     }
 
     public init() {
@@ -74,8 +82,10 @@ public final class QueuePlayerEngine: AudioEngine {
 
     isolated deinit {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
-        if let current { NotificationCenter.default.removeObserver(current.failureObserver) }
-        if let next { NotificationCenter.default.removeObserver(next.failureObserver) }
+        for tracked in [current, next].compactMap({ $0 }) {
+            NotificationCenter.default.removeObserver(tracked.failureObserver)
+            NotificationCenter.default.removeObserver(tracked.stallObserver)
+        }
     }
 
     public var hasItem: Bool { current != nil }
@@ -84,6 +94,9 @@ public final class QueuePlayerEngine: AudioEngine {
     var playerRate: Float { player.rate }
     var currentPitchAlgorithm: AVAudioTimePitchAlgorithm? { current?.item.audioTimePitchAlgorithm }
     var nextPitchAlgorithm: AVAudioTimePitchAlgorithm? { next?.item.audioTimePitchAlgorithm }
+    /// Whether the song lined up next has been handed to the player yet (tests).
+    var hasNextItem: Bool { next != nil }
+    var isNextPending: Bool { pendingNext != nil }
     /// Where the player is and whether it's making sound: for the live crossfade test.
     var currentSeconds: TimeInterval { player.currentTime().seconds }
 
@@ -106,6 +119,9 @@ public final class QueuePlayerEngine: AudioEngine {
         release(current)
         next = nil
         current = nil
+        pendingNext = nil
+        starvation.reset()
+        lastReported = nil
         wantsPlay = false
         isSeeking = false
         seekGeneration += 1
@@ -133,7 +149,21 @@ public final class QueuePlayerEngine: AudioEngine {
             release(next)
             self.next = nil
         }
-        guard let url, let current else { return }
+        pendingNext = url
+        lineUpNextIfDue()
+    }
+
+    /// Hands the song lined up next to the player once it's due (`NextLineUp`), or at once (`now`).
+    private func lineUpNextIfDue(now: Bool = false) {
+        guard let url = pendingNext, let current, next == nil,
+              player.items().contains(where: { $0 === current.item }) else { return }
+        guard now || NextLineUp.isDue(
+            currentIsFile: Self.isFile(current.item),
+            isFetched: Self.isFetched(current.item),
+            position: currentTime,
+            duration: Self.knownDuration(current.item)
+        ) else { return }
+        pendingNext = nil
         let item = makeItem(url)
         guard player.canInsert(item, after: current.item) else { return }
         let tracked = track(item)
@@ -142,6 +172,8 @@ public final class QueuePlayerEngine: AudioEngine {
     }
 
     public func advanceToNext() {
+        // Next pressed before the song lined up was handed over: it's handed over now.
+        lineUpNextIfDue(now: true)
         guard next != nil else { return }
         player.advanceToNextItem()
         currentItemChanged()
@@ -150,11 +182,14 @@ public final class QueuePlayerEngine: AudioEngine {
     /// No fade here: `CrossfadeEngine` fades the volume around this.
     public func play(fadeIn: TimeInterval) {
         wantsPlay = true
+        starvation.reset()
+        lineUpNextIfDue()
         startIfReady()
     }
 
     public func pause(fadeOut: TimeInterval) {
         wantsPlay = false
+        starvation.reset()
         player.pause()
     }
 
@@ -163,6 +198,8 @@ public final class QueuePlayerEngine: AudioEngine {
         release(current)
         next = nil
         current = nil
+        pendingNext = nil
+        starvation.reset()
         wantsPlay = false
         pendingSeek = nil
         isSeeking = false
@@ -181,6 +218,7 @@ public final class QueuePlayerEngine: AudioEngine {
         // it's only touched while playing.
         player.defaultRate = rate
         if wantsPlay, player.rate != 0 { player.rate = rate }
+        starvation.reset()
     }
 
     public func seek(to seconds: TimeInterval) {
@@ -202,6 +240,26 @@ public final class QueuePlayerEngine: AudioEngine {
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = Self.pitchAlgorithm(preservesPitch)
         return item
+    }
+
+    private static func isFile(_ item: AVPlayerItem) -> Bool {
+        (item.asset as? AVURLAsset)?.url.isFileURL ?? false
+    }
+
+    /// Every byte of the song is in: from the app's feed, or (the player's own loading) its loaded time
+    /// covering the whole song.
+    private static func isFetched(_ item: AVPlayerItem) -> Bool {
+        if let fed = StreamFeeder.isComplete(item.asset) { return fed }
+        guard let duration = knownDuration(item) else { return false }
+        return item.loadedTimeRanges.contains { value in
+            let range = value.timeRangeValue
+            return range.start.seconds <= 0.5 && range.end.seconds >= duration - 0.5
+        }
+    }
+
+    private static func knownDuration(_ item: AVPlayerItem) -> TimeInterval? {
+        let seconds = item.duration.seconds
+        return seconds.isFinite && seconds > 0 ? seconds : nil
     }
 
     /// Spectral is the music-quality time-stretch (the old default snaps the rate to a few values);
@@ -238,12 +296,27 @@ public final class QueuePlayerEngine: AudioEngine {
                         self?.fail(message ?? "Playback failed", isNetwork: isNetwork || QueuePlayerEngine.failedOnNetwork(item))
                     }
                 }
+            },
+            // C105 (D284): a stall in a stream whose load has given up won't end by itself.
+            stallObserver: NotificationCenter.default.addObserver(
+                forName: AVPlayerItem.playbackStalledNotification,
+                object: item,
+                queue: .main
+            ) { [weak self, weak item] _ in
+                Task { @MainActor in
+                    guard let self, let item, self.current?.item === item, self.wantsPlay,
+                          StreamFeeder.gaveUp(item.asset) else { return }
+                    self.starved(at: self.lastReported ?? self.currentTime ?? 0)
+                }
             }
         )
     }
 
     private func release(_ tracked: Tracked?) {
-        if let tracked { NotificationCenter.default.removeObserver(tracked.failureObserver) }
+        if let tracked {
+            NotificationCenter.default.removeObserver(tracked.failureObserver)
+            NotificationCenter.default.removeObserver(tracked.stallObserver)
+        }
     }
 
     // MARK: What the player reports
@@ -257,6 +330,7 @@ public final class QueuePlayerEngine: AudioEngine {
             self.next = nil
             pendingSeek = nil
             isSeeking = false
+            starvation.reset()
             // A seek still in flight was for the old song: it mustn't land on this one.
             seekGeneration += 1
             onEvent?(.advanced)
@@ -270,6 +344,7 @@ public final class QueuePlayerEngine: AudioEngine {
         } else if item == nil {
             release(current)
             current = nil
+            pendingNext = nil
             wantsPlay = false
             report(playing: false, buffering: false)
             onEvent?(.ended)
@@ -281,6 +356,7 @@ public final class QueuePlayerEngine: AudioEngine {
         switch item.status {
         case .readyToPlay:
             itemDurationChanged(item)
+            lineUpNextIfDue()
             if let seconds = pendingSeek {
                 pendingSeek = nil
                 perform(seekTo: seconds)
@@ -319,9 +395,37 @@ public final class QueuePlayerEngine: AudioEngine {
         }
     }
 
+    /// The last place reported: where a starved song's sound stopped is never later than this.
+    private var lastReported: TimeInterval?
+
     private func tick(_ seconds: TimeInterval) {
-        guard !isSeeking, pendingSeek == nil, current != nil, seconds.isFinite else { return }
+        guard !isSeeking, pendingSeek == nil, let current, seconds.isFinite else { return }
+        lineUpNextIfDue()
+        if wantsPlay, !Self.isFile(current.item) {
+            let wall = (wallClock.now - wallStart) / .seconds(1)
+            let verdict = starvation.tick(
+                wall: wall, position: seconds, rate: Double(player.rate), duration: Self.knownDuration(current.item)
+            )
+            if case .starved(let position) = verdict {
+                starved(at: position)
+                return
+            }
+            // While it may be running slow, the clock shown holds where the slow run began.
+            if let since = starvation.slowSince {
+                lastReported = since.position
+                return
+            }
+        }
+        lastReported = seconds
         onEvent?(.position(seconds))
+    }
+
+    /// The song's data ran out (C105, D284): shown where its sound stopped, and failed for the network's
+    /// sake so C68's reload brings it back there. The song lined up next is never played instead.
+    private func starved(at position: TimeInterval) {
+        starvation.reset()
+        onEvent?(.position(position))
+        fail("The stream stopped", isNetwork: true)
     }
 
     private func report(playing: Bool, buffering: Bool) {

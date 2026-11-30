@@ -19,6 +19,9 @@ private let chromeLog = Logger(subsystem: "com.cybinx.navinx.app", category: "ch
 // system's own fold and unfold can't be held: the gate only closes behind them (`began`), so nothing of the
 // app's starts under them. No UIKit in here, and the time comes from `after`, so it is unit-tested on a test
 // clock (`ChromeGateTests`).
+//
+// C87: one animation at a time still, but the one running may be turned round (`reverse`): the Duo's drop plays
+// back from where it is instead of waiting for the melt to end.
 
 @MainActor
 final class ChromeGate {
@@ -103,6 +106,16 @@ final class ChromeGate {
     @discardableResult
     func began(_ kind: Kind) -> Token? {
         if state == .busy(kind) { return nil }
+        return close(kind)
+    }
+
+    /// The animation `token` stands for is to turn round mid-way (C87, the owner: "all animations should be
+    /// reversible"; the Duo's drop, which can play back from where it is): the gate stays closed, now for the
+    /// other kind, and gives the reversal's token (the old one's completion no longer opens it). Nil if `token`
+    /// isn't running (completed, settling, or replaced) or already goes that way: then the ask is held as usual.
+    func reverse(_ token: Token, to kind: Kind) -> Token? {
+        guard isCurrent(token), case .busy(let running) = state, running != kind else { return nil }
+        chromeLog.debug("gate turned round: \(kind)")
         return close(kind)
     }
 

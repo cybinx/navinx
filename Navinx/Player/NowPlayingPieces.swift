@@ -36,6 +36,9 @@ struct GlassMenuButton<Items: View>: View {
     let systemImage: String
     let size: CGFloat
     let iconSize: CGFloat
+    var color: Color = .white
+    /// Off, the glass shows only while pressed, as the row's other buttons (C91: ⋯ in the bottom row and the rail).
+    var persistent = true
     @ViewBuilder let items: () -> Items
 
     var body: some View {
@@ -44,11 +47,11 @@ struct GlassMenuButton<Items: View>: View {
         } label: {
             Image(systemName: systemImage)
                 .font(.system(size: iconSize))
-                .foregroundStyle(.white)
+                .foregroundStyle(color)
                 .frame(width: size, height: size)
                 .contentShape(.circle)
         }
-        .buttonStyle(GlassDiscStyle(size: size, persistent: true))
+        .buttonStyle(GlassDiscStyle(size: size, persistent: persistent))
         .accessibilityLabel(label)
     }
 }
@@ -454,13 +457,20 @@ struct CoverWash: View {
 }
 
 /// Flutter's sideways swipe on the cover: reports the speed of a sideways drag when it ends. A UIKit
-/// recognizer, so it declines vertical drags and leaves them to pulling the player closed.
+/// recognizer, so it declines vertical drags and leaves them to pulling the player closed. `declines` is asked
+/// with where the drag started, in the window: on the Duo it declines one by the full-screen bar (C91, D273).
 struct SidewaysFling: UIGestureRecognizerRepresentable {
+    var declines: (CGPoint) -> Bool = { _ in false }
     let onEnd: (CGFloat) -> Void
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var declines: (CGPoint) -> Bool = { _ in false }
+
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let location = pan.location(in: nil)
+            let translation = pan.translation(in: nil)
+            if declines(CGPoint(x: location.x - translation.x, y: location.y - translation.y)) { return false }
             let velocity = pan.velocity(in: pan.view)
             return abs(velocity.x) > abs(velocity.y)
         }
@@ -480,6 +490,10 @@ struct SidewaysFling: UIGestureRecognizerRepresentable {
         let pan = UIPanGestureRecognizer()
         pan.delegate = context.coordinator
         return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.declines = declines
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
@@ -541,5 +555,46 @@ struct RatingStars: View {
                 toasts.show("Failed to set rating: \(error.localizedDescription)")
             }
         }
+    }
+}
+
+/// Now playing's artist name (C84, the owner's change from Flutter's straight jump): a tap opens a small menu,
+/// "Go to Artist" (or each of several artists by name) and "Go to Album". Going to a page closes the player
+/// first, as every page opened from it does.
+struct NowPlayingArtistMenu: View {
+    let song: Song?
+    let font: Font
+    let color: Color
+
+    @Environment(AccountModel.self) private var account
+    @Environment(ToastCenter.self) private var toasts
+    @Environment(\.openLibraryRoute) private var openRoute
+
+    var body: some View {
+        let artists = song?.displayArtists ?? []
+        Menu {
+            if artists.count > 1 {
+                Section { ArtistChoiceItems(artists: artists) }
+            } else {
+                Button("Go to Artist", systemImage: "person") {
+                    if let artist = artists.first {
+                        ArtistOpening.open(artist, client: account.client, toasts: toasts, route: openRoute)
+                    }
+                }
+                .disabled(artists.isEmpty)
+            }
+            Button("Go to Album", systemImage: "opticaldisc") {
+                guard let song, let albumID = song.albumID else { return }
+                openRoute(.album(Album(id: albumID, name: song.album ?? "")))
+            }
+            .disabled(song?.albumID == nil)
+        } label: {
+            Text(artists.isEmpty ? "Unknown Artist" : artists.map(\.name).joined(separator: ", "))
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
     }
 }

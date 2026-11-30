@@ -8,7 +8,9 @@ import UIKit
 // does.
 //
 // In DEBUG, `-UITestHinge closed|partial|open` fakes the posture (the simulator's posture can only be
-// changed with DeviceHub's buttons, which nothing here can press).
+// changed with DeviceHub's buttons, which nothing here can press). `-UITestHingeThen closed|partial|open` (with
+// `-UITestOpenPlayer`) changes the faked posture to that one 3 s after now playing has opened, back 4 s later,
+// and to it again 4 s after that (C83: the player carried across a fold or an unfold; `UITestHooks`).
 
 nonisolated enum HingePosture: Equatable, Sendable {
     /// No hinge (a phone), or none reported yet.
@@ -40,7 +42,9 @@ private struct ReadsHinge: ViewModifier {
                     #if DEBUG
                     NSLog("HingePosture reported: %@", String(describing: $0))
                     #endif
-                    posture = faked ?? $0
+                    let reported = faked ?? $0
+                    // With no animation: the player's place follows the posture at once (C83).
+                    withTransaction(\.disablesAnimations, true) { posture = reported }
                 }
             }
             .onAppear { if let faked { posture = faked } }
@@ -49,19 +53,28 @@ private struct ReadsHinge: ViewModifier {
     /// The posture a debug build was launched with, if any.
     private var faked: HingePosture? {
         #if DEBUG
+        HingePosture.launchArgument("-UITestHinge")
+        #else
+        nil
+        #endif
+    }
+}
+
+#if DEBUG
+extension HingePosture {
+    /// `<name> closed|partial|open` among the launch arguments (debug builds).
+    static func launchArgument(_ name: String) -> HingePosture? {
         let arguments = ProcessInfo.processInfo.arguments
-        guard let index = arguments.firstIndex(of: "-UITestHinge"), index + 1 < arguments.count else { return nil }
+        guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
         switch arguments[index + 1] {
         case "closed": return .closed
         case "partial": return .partiallyOpen
         case "open": return .fullyOpen
         default: return nil
         }
-        #else
-        nil
-        #endif
     }
 }
+#endif
 
 /// A view that carries the `UIHingeInteraction`; the handler gets the status at once and on each change.
 private struct HingeReader: UIViewRepresentable {

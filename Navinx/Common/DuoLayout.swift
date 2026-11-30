@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 // The iPhone Duo (C17). On its cover display (466 x 678 pt) the system keeps an 84 pt strip down one
 // side of the window for the clock and the side rail (the tab bar stood on its end, with the toolbar's
@@ -43,12 +44,20 @@ extension View {
 
 private struct ReadsSideInsets: ViewModifier {
     @Binding var insets: SideInsets
+    #if DEBUG
+    nonisolated static let noRail = ProcessInfo.processInfo.arguments.contains("-UITestNoRail")
+    #endif
 
     func body(content: Content) -> some View {
         content
             .environment(\.sideInsets, insets)
             .onGeometryChange(for: SideInsets.self) { proxy in
-                SideInsets(leading: proxy.safeAreaInsets.leading, trailing: proxy.safeAreaInsets.trailing)
+                #if DEBUG
+                // `-UITestNoRail` (C92): a turned phone standing in for the Duo's inner display, whose window has no
+                // rail's insets (a turned phone has them on both sides).
+                if Self.noRail { return SideInsets() }
+                #endif
+                return SideInsets(leading: proxy.safeAreaInsets.leading, trailing: proxy.safeAreaInsets.trailing)
             } action: { insets = $0 }
     }
 }
@@ -78,8 +87,16 @@ nonisolated enum DuoSplit {
 
     static func applies(hinge: HingePosture, window: CGSize) -> Bool {
         guard hinge == .fullyOpen || hinge == .partiallyOpen else { return false }
-        return window.width >= minimumWidth && window.width > window.height
+        return window.width >= narrowest && window.width > window.height
     }
+
+    #if DEBUG
+    /// `-UITestSplitOnCover` (C97): the cover display turned (678 pt wide) splits too, so the Duo's own side
+    /// rail, its strip and its tab bar's change of kind can be filmed when DeviceHub's Open can't be pressed.
+    private static let narrowest: CGFloat = ProcessInfo.processInfo.arguments.contains("-UITestSplitOnCover") ? 600 : minimumWidth
+    #else
+    private static let narrowest = minimumWidth
+    #endif
 
     /// The hinge's place across the window.
     static func hinge(in window: CGSize) -> CGFloat { (window.width / 2).rounded() }
@@ -113,6 +130,18 @@ struct UITestOrientation: UIViewControllerRepresentable {
         }
     }
 
+    /// `-UITestInnerTraits [compact|regular]`: nil without it; else the horizontal size class to force, if one is named.
+    static var innerTraits: UIUserInterfaceSizeClass?? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let index = arguments.firstIndex(of: "-UITestInnerTraits") else { return nil }
+        guard index + 1 < arguments.count else { return .some(nil) }
+        switch arguments[index + 1] {
+        case "compact": return .some(.compact)
+        case "regular": return .some(.regular)
+        default: return .some(nil)
+        }
+    }
+
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {}
 
@@ -124,9 +153,89 @@ struct UITestOrientation: UIViewControllerRepresentable {
 
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
+            if let scene = view.window?.windowScene, let horizontal = UITestOrientation.innerTraits {
+                // `-UITestInnerTraits [compact|regular]` (C99): the turned cover display given the inner display's
+                // traits (951 x 669 pt is not vertically compact), so its navigation bars lay their titles out as there.
+                scene.traitOverrides.verticalSizeClass = .regular
+                if let horizontal { scene.traitOverrides.horizontalSizeClass = horizontal }
+                for window in scene.windows {
+                    window.traitOverrides.verticalSizeClass = .regular
+                    if let horizontal { window.traitOverrides.horizontalSizeClass = horizontal }
+                }
+            }
+            // `-UITestTopInset <points>` (C100): the turned cover display has no status bar; the inner display has one
+            // over both halves. The root's safe area gets a top band of that height, which what covers the status bar
+            // reaches into as there.
+            let arguments = ProcessInfo.processInfo.arguments
+            if let index = arguments.firstIndex(of: "-UITestTopInset"), index + 1 < arguments.count,
+               let top = Double(arguments[index + 1]), let root = view.window?.rootViewController {
+                root.additionalSafeAreaInsets.top = top
+            }
+            // `-UITestSpyTouches` (C104 part 2): every touch's hit view and the gesture recognizers on its way up,
+            // with their states as it ends.
+            if arguments.contains("-UITestSpyTouches"), let window = view.window, !(window.gestureRecognizers ?? []).contains(where: { $0 is TouchSpy }) {
+                window.addGestureRecognizer(TouchSpy())
+            }
             guard let mask = UITestOrientation.requested, let scene = view.window?.windowScene else { return }
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+            // C104: asked again each time the scene comes back to the front (it came back upright, so a test that
+            // leaves the app and returns lost the turned stand-in).
+            guard returns == nil else { return }
+            returns = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification, object: scene, queue: .main) { [weak scene] _ in
+                MainActor.assumeIsolated { scene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in } }
+            }
         }
+
+        private var returns: (any NSObjectProtocol)?
+    }
+}
+
+/// `-UITestSpyTouches` (debug, C104 part 2: taps that did nothing): a recognizer on the window that never recognises
+/// and takes nothing from anyone. For each touch it logs the view hit and, as the touch ends, every gesture
+/// recognizer on the views from there up to the window with the state it ended in (`TouchSpy` lines).
+final class TouchSpy: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private var watched: [(UIGestureRecognizer, String)] = []
+
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesBegan = false
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard let touch = touches.first, let window = view as? UIWindow else { return }
+        let point = touch.location(in: window)
+        var chain: [String] = []
+        watched = []
+        var current: UIView? = window.hitTest(point, with: event)
+        while let view = current {
+            if chain.count < 9 { chain.append(String("\(type(of: view))".prefix(30))) }
+            for recognizer in view.gestureRecognizers ?? [] where !(recognizer is TouchSpy) {
+                watched.append((recognizer, "\(type(of: recognizer))@\(String("\(type(of: view))".prefix(16)))\(recognizer.isEnabled ? "" : "(off)")\(recognizer.cancelsTouchesInView ? "" : "(passes)")"))
+            }
+            current = view.superview
+        }
+        NSLog("TouchSpy down %.0f,%.0f hit=%@", point.x, point.y, chain.joined(separator: "<"))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { report("up", touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { report("cancelled", touches) }
+
+    private func report(_ how: String, _ touches: Set<UITouch>) {
+        let point = touches.first.map { $0.location(in: view) } ?? .zero
+        let watched = watched
+        // (A turn of the run loop on: the others have settled by then.)
+        DispatchQueue.main.async {
+            let names = ["possible", "began", "changed", "ended", "cancelled", "failed"]
+            // (Only those that did something: the rest stayed possible.)
+            let states = watched.filter { $0.0.state != .possible }.map { "\($0.1)=\(names[min($0.0.state.rawValue, 5)])" }
+            NSLog("TouchSpy %@ %.0f,%.0f %@", how, point.x, point.y, states.joined(separator: " "))
+        }
+        state = .failed
     }
 }
 #endif

@@ -25,7 +25,7 @@ struct RouteDestination: View {
             destination
         } else {
             // A page pushed on a tab unfolds the tab bar when it's scrolled back to its top too.
-            destination.keepsBottomRoom().expandsTabBarAtTop()
+            destination.keepsBottomRoom().expandsTabBarAtTop().shrinksTabBarBesidePlayer()
         }
     }
 

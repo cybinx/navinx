@@ -41,6 +41,8 @@ extension [OverTabsPage] {
 extension EnvironmentValues {
     /// Opens a page over the tabs (Settings' gear), or in the current tab if it is one of theirs.
     @Entry var openOverTabs: (LibraryRoute) -> Void = { _ in }
+    /// Closes the pages over the tabs (C104: Settings draws its own Back button on the Duo, in its column).
+    @Entry var closeOverTabs: (() -> Void)?
 }
 
 // How (C78's trial, `docs/log/C78.md`). A SwiftUI `NavigationStack` around the `TabView` doesn't hold: SwiftUI
@@ -67,8 +69,9 @@ struct OverTabsStack<Root: View, Pages: View>: UIViewControllerRepresentable {
         // The tabs' hosting controller inside a plain one: UIKit lays the pages into the tabs' superview, and
         // that has to be inside this controller's view for SwiftUI to find them for VoiceOver (laid next to it,
         // in SwiftUI's own host, XCUITest found nothing of them).
-        let holder = UIViewController()
+        let holder = OverTabsHolder()
         let tabs = UIHostingController(rootView: AnyView(root))
+        holder.tabs = tabs
         // The pages are laid over the tabs' view only (the Duo's split narrows it).
         tabs.definesPresentationContext = true
         holder.addChild(tabs)
@@ -77,6 +80,12 @@ struct OverTabsStack<Root: View, Pages: View>: UIViewControllerRepresentable {
         holder.view.addSubview(tabs.view)
         tabs.didMove(toParent: holder)
         context.coordinator.tabs = tabs
+        #if DEBUG
+        if UITestHooks.paintsHosts {
+            holder.view.backgroundColor = .cyan
+            tabs.view.backgroundColor = .magenta
+        }
+        #endif
         return holder
     }
 
@@ -84,6 +93,17 @@ struct OverTabsStack<Root: View, Pages: View>: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         coordinator.path = $path
         coordinator.tabs?.rootView = AnyView(root)
+        // C104 (D280 (2)): on the Duo the tabs' host has no background of its own (a hosting controller's is the
+        // system's, black in dark mode and white in light): where a frame of split view's motion leaves its pages
+        // short of its edge, the page's background behind it shows (`MainTabView`), not another colour.
+        #if DEBUG
+        let paints = UITestHooks.paintsHosts
+        #else
+        let paints = false
+        #endif
+        if UIKitTabBar.isDuo, !paints, let host = coordinator.tabs?.viewIfLoaded, host.backgroundColor != .clear {
+            host.backgroundColor = .clear
+        }
         guard let first = path.first else {
             // Closed by the back button, a page of the tabs' own or a link: slid off. (The pages keep what they
             // show until they have gone.)
@@ -165,6 +185,28 @@ struct OverTabsStack<Root: View, Pages: View>: UIViewControllerRepresentable {
             using animator: any UIViewControllerAnimatedTransitioning
         ) -> (any UIViewControllerInteractiveTransitioning)? {
             swipe.interaction
+        }
+    }
+}
+
+/// The plain controller that holds the tabs (C78). C103: on the Duo the pages laid over the tabs keep to the tabs'
+/// frame as it changes under them. Split view narrows and widens the app frame by frame, and UIKit resizes a
+/// presentation only for a rotation: filmed, Settings stayed as wide as it was when presented, its page and its
+/// column running under the player that opened beside it.
+final class OverTabsHolder: UIViewController {
+    weak var tabs: UIViewController?
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // (Not during the pages' own slide in or out, which moves them by a transform. A phone's as in 1.1, D275.)
+        guard UIKitTabBar.isDuo, let pages = tabs?.presentedViewController, pages.transitionCoordinator == nil,
+              !pages.isBeingPresented, !pages.isBeingDismissed,
+              let container = pages.presentationController?.containerView, let space = container.superview else { return }
+        let frame = space.convert(view.bounds, from: view)
+        if container.frame != frame { container.frame = frame }
+        if let page = pages.viewIfLoaded, page.superview === container, page.transform.isIdentity, page.frame != container.bounds {
+            page.frame = container.bounds
+            page.setNeedsLayout()
         }
     }
 }
@@ -332,19 +374,29 @@ struct OverTabsPages: View {
     let first: LibraryRoute
     @Binding var above: [OverTabsPage]
     let close: () -> Void
+    @Environment(\.hingePosture) private var hinge
+
+    /// C104 (C103's leftover, Settings' Back button beside the player): on the Duo Settings draws its Back button
+    /// itself, at the top of its column of tabs (`SettingsView`), where the system stands it in the strip. The bar's
+    /// own jumped between the strip and the page's top left as split view opened or closed beside Settings (the
+    /// bar's change of kind); the column's rides with Settings' edge.
+    private var drawsOwnBack: Bool { first == .settings && SettingsView.usesColumn(hinge: hinge) }
 
     var body: some View {
         NavigationStack(path: $above) {
             RouteDestination(route: first, overTabs: true)
                 .navigationBarBackButtonHidden()
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        // Drawn as the system's back button is: the primary colour, not the accent.
-                        Button("Back", systemImage: "chevron.backward", action: close)
-                            .accessibilityIdentifier("BackButton")
-                            .tint(.primary)
+                    if !drawsOwnBack {
+                        ToolbarItem(placement: .topBarLeading) {
+                            // Drawn as the system's back button is: the primary colour, not the accent.
+                            Button("Back", systemImage: "chevron.backward", action: close)
+                                .accessibilityIdentifier("BackButton")
+                                .tint(.primary)
+                        }
                     }
                 }
+                .environment(\.closeOverTabs, close)
                 .navigationDestination(for: OverTabsPage.self) { RouteDestination(route: $0.route, overTabs: true) }
         }
         // What the tabs give their pages (`MainTabView`), and the toasts, above the home indicator here.

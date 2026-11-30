@@ -20,7 +20,7 @@ struct HubTabView: View {
                     RouteDestination(route: library)
                 case .screen(let id):
                     // As `RouteDestination` does for the pages it shows: a stack's destinations don't inherit the root's.
-                    if let page = model.page(id) { HubPageView(page: page, isRoot: false).keepsBottomRoom().expandsTabBarAtTop() }
+                    if let page = model.page(id) { HubPageView(page: page, isRoot: false).keepsBottomRoom().expandsTabBarAtTop().shrinksTabBarBesidePlayer() }
                 }
             }
         }

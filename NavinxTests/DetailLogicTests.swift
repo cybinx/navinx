@@ -15,6 +15,17 @@ struct DetailLogicTests {
         #expect(DetailLogic.filter(songs, query: "zzz").isEmpty)
     }
 
+    /// C85: a row tapped while a filter is typed plays the whole list, from that song's place in it.
+    @Test func filteredTapPlaysTheWholeListFromItsPlace() {
+        let songs = (1...5).map { Song(id: "\($0)", title: $0 == 4 ? "Only Match" : "Song \($0)") }
+        let rows = DetailLogic.filteredIndexes(songs, query: "only")
+        #expect(rows == [3])
+        // What the page hands the row: the full list and the place in it, not the filtered one.
+        let tapped = rows[0]
+        #expect(songs[tapped].id == "4")
+        #expect(Array(songs[tapped...]).map(\.id) == ["4", "5"])
+    }
+
     @Test func albumSummary() {
         let album = Album(id: "a", name: "A", year: 2020, genre: "Rock")
         let long = [Song(id: "1", title: "t", duration: 3600), Song(id: "2", title: "t", duration: 125)]

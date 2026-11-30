@@ -200,6 +200,22 @@ final class GateTestClock {
         #expect(seen == [true, true, false, false, false])
     }
 
+    /// C87: the animation running can be turned round; the gate stays closed for the reversal, and only its
+    /// completion opens it.
+    @Test func theRunningAnimationCanBeTurnedRound() {
+        let gate = gate
+        let fold = gate.start(.fold) { }!
+        #expect(gate.reverse(fold, to: .fold) == nil, "already that way")
+        let unfold = gate.reverse(fold, to: .unfold)
+        #expect(unfold != nil && gate.state == .busy(.unfold))
+        gate.finished(fold)
+        #expect(gate.state == .busy(.unfold), "the old one's completion doesn't open it")
+        gate.finished(unfold!)
+        clock.advance(by: ChromeGate.settleTime)
+        #expect(gate.isOpen)
+        #expect(gate.reverse(unfold!, to: .fold) == nil, "nothing running")
+    }
+
     @Test func aResetOpensItAndDropsTheAsk() {
         let gate = gate
         var looks = 0
@@ -217,7 +233,6 @@ final class GateTestClock {
         // Something else is running.
         let other = gate.start(.unfold) { }!
         chrome.fold()
-        // (Past the wait for a finger, which has none to wait for here.)
         for _ in 0..<5 { await Task.yield() }
         try? await Task.sleep(for: .milliseconds(50))
         #expect(!chrome.isFolded)

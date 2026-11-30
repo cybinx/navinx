@@ -177,4 +177,92 @@ struct NowPlayingLogicTests {
         #expect(PlaylistMembership.countText(1) == "1 song")
         #expect(PlaylistMembership.countText(12) == "12 songs")
     }
+
+    // MARK: The Duo's split as one value (C89)
+
+    @Test func theSplitSpringSettlesWithoutOvershootAndKeepsItsSpeed() {
+        let open = SplitSpringCurve(start: 0, velocity: 0, target: 1)
+        #expect(open.state(at: 0).value == 0)
+        var last: CGFloat = 0
+        for step in 1...60 {
+            let value = open.state(at: Double(step) / 60).value
+            #expect(value >= last && value <= 1, "no bounce: it only rises to the target")
+            last = value
+        }
+        #expect(open.isSettled(at: 1.0))
+        #expect(!open.isSettled(at: 0.1))
+        // Turned round mid-way, the close starts with the open's speed (no jolt).
+        let midway = open.state(at: 0.1)
+        let close = SplitSpringCurve(start: midway.value, velocity: midway.velocity, target: 0)
+        #expect(close.state(at: 0).value == midway.value)
+        #expect(abs(close.state(at: 0).velocity - midway.velocity) < 0.0001)
+        #expect(close.state(at: 0.02).value > midway.value, "it carries on opening a moment before turning")
+    }
+
+    /// C97: the close ends while it still moves a little, within half a percent (2.4 pt of the inner display's half),
+    /// not after creeping its last 6 pt for 0.2 s, so the bar becomes the rail as the train arrives.
+    @Test func theSplitSpringStopsWithinHalfAPercent() {
+        let close = SplitSpringCurve(start: 1, velocity: 0, target: 0)
+        let end = (1...200).map { Double($0) / 200 }.first { close.isSettled(at: $0) }
+        #expect(end != nil && end! < 0.56 && end! > 0.45)
+        if let end { #expect(close.state(at: end).value < 0.005) }
+    }
+
+    /// C97: a drag on the full-screen bar beside the app, to the right, closes as the swipe right; down, as the pull
+    /// down; left, or any way in full screen, moves the grabber toward full screen or back.
+    @Test func aDragOnTheGrabberGoesTheWayItStarts() {
+        #expect(BarDragWay.choose(dx: 12, dy: 3, isFullScreen: false, canSwipe: true, canPull: true) == .swipe)
+        #expect(BarDragWay.choose(dx: 3, dy: 12, isFullScreen: false, canSwipe: true, canPull: true) == .pullDown)
+        #expect(BarDragWay.choose(dx: -12, dy: 3, isFullScreen: false, canSwipe: true, canPull: true) == .fullScreen)
+        #expect(BarDragWay.choose(dx: 12, dy: 3, isFullScreen: true, canSwipe: true, canPull: true) == .fullScreen)
+        #expect(BarDragWay.choose(dx: 12, dy: 3, isFullScreen: false, canSwipe: false, canPull: true) == .fullScreen)
+        #expect(BarDragWay.choose(dx: 3, dy: -12, isFullScreen: false, canSwipe: true, canPull: true) == .fullScreen)
+    }
+
+    @Test func aSwipeRightFollowsTheFingerAndClosesPastAThirdOrOnAFlick() {
+        // It starts to the right at rest, either way mid-flight, never mostly up or down.
+        #expect(SplitSwipe.begins(velocity: CGVector(dx: 300, dy: 40), isMoving: false))
+        #expect(!SplitSwipe.begins(velocity: CGVector(dx: -300, dy: 40), isMoving: false))
+        #expect(SplitSwipe.begins(velocity: CGVector(dx: -300, dy: 40), isMoving: true))
+        #expect(!SplitSwipe.begins(velocity: CGVector(dx: 100, dy: 300), isMoving: false))
+        // A quarter of a 475 pt half takes a quarter off; never past `lowest`, never past open.
+        #expect(abs(SplitSwipe.progress(base: 1, translation: 475 / 4, width: 475) - 0.75) < 0.0001)
+        #expect(SplitSwipe.progress(base: 1, translation: 900, width: 475) == SplitSwipe.lowest)
+        #expect(SplitSwipe.progress(base: 1, translation: -100, width: 475) == 1)
+        #expect(abs(SplitSwipe.progress(base: 0.4, translation: -95, width: 475) - 0.6) < 0.0001, "a grab mid-close pulls it back")
+        // Let go: past a third closes, short springs back, a flick decides.
+        #expect(SplitSwipe.closes(progress: 0.6, velocity: 0))
+        #expect(!SplitSwipe.closes(progress: 0.75, velocity: 0))
+        #expect(SplitSwipe.closes(progress: 0.9, velocity: 1000))
+        #expect(!SplitSwipe.closes(progress: 0.5, velocity: -1000))
+        #expect(SplitSwipe.springVelocity(fingerVelocity: 950, width: 475) == -2)
+    }
+
+    @Test func theFoldsSlideKeepsTheAppOnThePlayersEdge() {
+        // The unfold on the inner display (951 pt, the hinge at 476): the app in its half slides in from the left as
+        // the player narrows from all of it to its half.
+        let inner = CGRect(x: 476, y: 0, width: 475, height: 669)
+        let narrow: CGFloat = 476
+        for progress in stride(from: CGFloat(0), through: 1, by: 0.125) {
+            let edge = FoldSlide.edge(progress: progress, hinge: 476)
+            let appEnd = narrow - FoldSlide.appShift(progress: progress, hinge: 476)
+            #expect(abs(appEnd - edge) < 0.0001, "the app's trailing edge is on the player's leading edge")
+            let shown = FoldSlide.shown(edge: edge, area: inner)
+            #expect(shown.maxX == inner.maxX && shown.minX == edge)
+        }
+        #expect(FoldSlide.edge(progress: 0, hinge: 476) == 0, "the player starts over the whole display")
+        #expect(FoldSlide.appShift(progress: 0, hinge: 476) == 476, "the app starts off the left")
+        // The fold on the cover display (466 pt, its middle at 233): the player widens from the half to all of it, the
+        // app at its whole width slides off the left with its middle on the player's edge.
+        let cover = CGRect(x: 0, y: 0, width: 466, height: 678)
+        #expect(FoldSlide.shown(edge: FoldSlide.edge(progress: 1, hinge: 233), area: cover).minX == 233)
+        #expect(FoldSlide.shown(edge: FoldSlide.edge(progress: 0, hinge: 233), area: cover) == cover)
+        for progress in stride(from: CGFloat(0), through: 1, by: 0.25) {
+            let edge = FoldSlide.edge(progress: progress, hinge: 233)
+            #expect(abs(233 - FoldSlide.appShift(progress: progress, hinge: 233) - edge) < 0.0001)
+        }
+        // Out of range is held to the ends.
+        #expect(FoldSlide.edge(progress: 1.2, hinge: 476) == 476)
+        #expect(FoldSlide.appShift(progress: -0.1, hinge: 476) == 476)
+    }
 }

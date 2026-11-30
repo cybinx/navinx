@@ -45,7 +45,8 @@ struct PlayerBar: View {
                         size: isInline ? 28 : 36,
                         cornerRadius: isInline ? 7 : 9
                     )
-                    // Now playing's cover flies from and into here, so the art hides while it's up (C26).
+                    // Now playing's cover flies from and into here, so the art hides while it's up (C26); beside the
+                    // app on the Duo too, since its cover flies from here as well (C89, C88).
                     .opacity(hidesArt || (placement != nil && nowPlaying?.isPresented == true) ? 0 : 1)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(song.title)

@@ -33,6 +33,8 @@ struct MainTabView: View {
     @State private var hubConnector = HubConnector()
     /// Now playing's open and close, Apple Music's way (C26, D104).
     @State private var nowPlaying = PlayerOpening()
+    /// The inner display's full-screen player (C84).
+    @State private var fullScreenPlayer = DuoFullScreen()
     @State private var songSheets = SongSheets()
     @State private var playlistSheets = PlaylistSheets()
     @State private var pinnedPlaylists = PinnedPlaylistsModel()
@@ -42,6 +44,8 @@ struct MainTabView: View {
     @State private var hinge = HingePosture.none
     /// The whole window, safe areas included (the Duo's split, C30 bug 17).
     @State private var window: CGSize = .zero
+    /// What the window, its strip and the hinge were last reported as while the app was in the background (C104).
+    @State private var whileAway = AwayGeometry()
 
     // The body is built in stages by topic, in the order the modifiers always had (C72: as one chain the
     // compiler gave up on it at iOS 26.0's deployment target).
@@ -53,26 +57,26 @@ struct MainTabView: View {
     private var tabs: some View {
         TabView(selection: $selection) {
             Tab(MainTab.home.title, systemImage: MainTab.home.systemImage, value: .home) {
-                HomeView(path: $homePath).expandsTabBarAtTop().showsToasts()
+                HomeView(path: $homePath).expandsTabBarAtTop().shrinksTabBarBesidePlayer().showsToasts()
                     .environment(\.pageBottomRoom, bottomRoom)
             }
             Tab(MainTab.new.title, systemImage: MainTab.new.systemImage, value: .new) {
-                NewView(path: $newPath).expandsTabBarAtTop().showsToasts()
+                NewView(path: $newPath).expandsTabBarAtTop().shrinksTabBarBesidePlayer().showsToasts()
                     .environment(\.pageBottomRoom, bottomRoom)
             }
             // Third, only while the server sends it, with the server's own title and symbol (D107).
             if let tab = hub.tab {
                 Tab(tab.title, systemImage: HubSymbol.resolve(tab.symbol), value: MainTab.hub) {
-                    HubTabView(model: hub).expandsTabBarAtTop().showsToasts()
+                    HubTabView(model: hub).expandsTabBarAtTop().shrinksTabBarBesidePlayer().showsToasts()
                     .environment(\.pageBottomRoom, bottomRoom)
                 }
             }
             Tab(MainTab.library.title, systemImage: MainTab.library.systemImage, value: .library) {
-                LibraryView(path: $libraryPath).expandsTabBarAtTop().showsToasts()
+                LibraryView(path: $libraryPath).expandsTabBarAtTop().shrinksTabBarBesidePlayer().showsToasts()
                     .environment(\.pageBottomRoom, bottomRoom)
             }
             Tab(MainTab.search.title, systemImage: MainTab.search.systemImage, value: .search, role: .search) {
-                SearchView(path: $searchPath).expandsTabBarAtTop().showsToasts()
+                SearchView(path: $searchPath).expandsTabBarAtTop().shrinksTabBarBesidePlayer().showsToasts()
                     .environment(\.pageBottomRoom, bottomRoom)
             }
         }
@@ -92,6 +96,12 @@ struct MainTabView: View {
         .onChange(of: minimizesOnScroll, initial: true) { _, minimizes in
             UIKitTabBar.minimizeBehavior = minimizes ? .onScrollDown : .never
         }
+        // The Duo's changes on shared paths stay off a phone, which keeps 1.1's (C94).
+        .onChange(of: hinge != .none, initial: true) { _, hasHinge in
+            UIKitTabBar.isDuo = hasHinge
+            // (The Duo's windows take the page's background, C104.)
+            if hasHinge { appearance.applyToWindows() }
+        }
         // Scrolling any page closes the keyboard (C30 bug 7).
         .scrollDismissesKeyboard(.immediately)
         // Apple's soft fade under every top bar, the large-title pages included (D75). It sits here, not
@@ -106,6 +116,12 @@ struct MainTabView: View {
         .onChange(of: showsAccessory, initial: true) { _, shows in
             if !shows { UIKitTabBar.accessoryWent() }
         }
+        // At the close beside the app, the mini-player slides back in as the app's own copy over the system's
+        // accessory, held out of sight until the copy lands (C88).
+        .overlay {
+            SplitMiniReturnCopy { nowPlaying.open() }
+                .environment(nowPlaying)
+        }
     }
 
     /// The tabs, their chrome and what is drawn over them, with Settings and the pages that belong to it laid
@@ -119,7 +135,9 @@ struct MainTabView: View {
                 OverTabsPages(first: first, above: above) { overTabsPath.removeAll() }
                     .modifier(handed(openLibraryRoute: openOverTabs))
             }
-            .ignoresSafeArea()
+            // (On the Duo the trailing strip is taken in by the app's own frame, which follows the player's edge
+            // into it: `SplitNarrowing`, C104 part 2. A phone as in 1.1.)
+            .ignoresSafeArea(edges: hinge != .none ? [.top, .bottom, .leading] : .all)
         }
         .environment(\.openOverTabs, openOverTabs)
     }
@@ -145,6 +163,8 @@ struct MainTabView: View {
             // (Not drawn at all while hidden: an accessibility modifier on this window-sized overlay made it
             // one element over the whole app, and XCUITest found nothing under it hittable.)
             DuoFoldedPlayerBar(isHidden: isSplitOpen)
+                // C82: a tap on the circle opens now playing out of it.
+                .environment(nowPlaying)
         }
         // The phone's forced unfold: the mini-player's copy flying into its open place (C32).
         .overlay {
@@ -158,17 +178,44 @@ struct MainTabView: View {
     /// Now playing (the cover, or beside the app on the Duo) and the end of the unfold's flight.
     private var withNowPlaying: some View {
         withOverTabs
+        // Behind the full-screen player on the inner display (C84) the app slides a little away under it (C90: in
+        // `SplitAppWidth`, so a close from full screen brings it back with the split's value rather than at its
+        // end), and is out of reach and of VoiceOver's until the player is back in its half.
+        .allowsHitTesting(!isFullScreenOpen)
+        .accessibilityHidden(isFullScreenOpen)
         // On the Duo's inner display with now playing open, the app keeps the half left of the hinge, with
-        // no mini-player (C30 bug 17). It narrows once the player has opened and widens as it starts to
-        // close, so the player grows out of the mini-player and shrinks back into it over the whole app.
-        // Settings is laid over that half: the player beside it stays.
-        .frame(width: narrowsApp ? DuoSplit.hinge(in: window) - sideInsets.leading : nil)
+        // no mini-player (C30 bug 17). It narrows as the player slides in from the trailing edge and widens as
+        // it slides out, frame by frame on the split's one value (C83, C89: the spring or the finger), so the
+        // pages reflow and the tab bar slides along with them. Settings is laid over that half: the player beside
+        // it stays.
+        .modifier(SplitAppWidth(
+            opening: nowPlaying, isOn: isSplitOpen, narrow: DuoSplit.hinge(in: window) - sideInsets.leading,
+            fullScreenShift: isFullScreenOpen ? DuoSplit.hinge(in: window) / 4 : 0,
+            strip: hinge != .none ? sideInsets.trailing : 0
+        ))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // C100 (the owner, 1.1.1 (4): a black flash at the top right as split view closed): on the Duo, behind the app
+        // and the player, the app's own background over the whole window, status bar band and all. The app widens from
+        // its safe area's width while the player's edge goes from the window's, so between the two (and anywhere a
+        // frame leaves bare) the window's own colour showed (white or black, `systemBackground`); now it's the page's.
+        .background {
+            if hinge != .none { Palette.background.ignoresSafeArea() }
+        }
+        // Folded with the player beside the app (C95): until the cover display's page is presented (a few frames),
+        // its backdrop stands where the player is, so the slide starts from the half with no gap.
+        .overlay {
+            if nowPlaying.foldSlide == .outOfSplit {
+                FoldSlideStandIn(opening: nowPlaying, coverArt: player.currentSong?.coverArt, client: account.client)
+                    .ignoresSafeArea()
+            }
+        }
         // A full-screen presentation with no animation of its own and a clear background: now playing
         // draws its own open and close inside it, out of the mini-player and back (C26, D104).
         .fullScreenCover(isPresented: Binding(
             get: { nowPlaying.isPresented && !splitsPlayer },
-            set: { if !$0 { nowPlaying.finishClosing() } }
+            // Taken down because the Duo unfolded with the player open (C83): the player carries on beside the
+            // app, so this isn't a close.
+            set: { if !$0, !splitsPlayer { nowPlaying.finishClosing() } }
         )) {
             NowPlayingHost()
                 .environment(nowPlaying)
@@ -181,15 +228,19 @@ struct MainTabView: View {
         // Now playing beside the app, in the half right of the hinge (C30 bug 17).
         .overlay(alignment: .topLeading) {
             if isSplitOpen {
-                let area = DuoSplit.playerArea(in: window)
+                // The half right of the hinge, or the whole display in full screen (C84).
+                let area = fullScreenPlayer.isOn ? CGRect(origin: .zero, size: window) : DuoSplit.playerArea(in: window)
                 NowPlayingHost()
                     .environment(nowPlaying)
-                    .environment(\.nowPlayingArea, area)
+                    .environment(fullScreenPlayer)
+                    .environment(\.nowPlayingLandsUnderPages, !overTabsPath.isEmpty)
                     .environment(\.openLibraryRoute) { route in
-                        nowPlaying.close()
+                        // From full screen, back to the half first, then the close (C84).
+                        fullScreenPlayer.close(reduceMotion: UIAccessibility.isReduceMotionEnabled) { nowPlaying.close() }
                         openInCurrentTab(route)
                     }
-                    .padding(.leading, max(area.minX - sideInsets.leading, 0))
+                    // Its area and its leading edge, frame by frame as it widens or narrows (C84).
+                    .modifier(DuoPlayerReach(start: area.minX, window: window, insetLeading: sideInsets.leading))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -198,6 +249,57 @@ struct MainTabView: View {
             await NowPlayingCovers.warm(coverArt: player.currentSong?.coverArt, client: account.client)
         }
         // Anything that changes the chrome under a flight ends it at once.
+        // Beside the player, a page scrolled down shrinks the tab bar a little (C83).
+        .onChange(of: narrowsApp, initial: true) { _, narrows in DuoSplitShrink.shared.isEnabled = narrows }
+        // The split's chrome (the tab bar's train, the toolbar's flight, the mini-player) follows its progress, which
+        // the open's and the close's springs and the drags write (C88). Not when the player was carried across a
+        // posture change: that's below.
+        .onChange(of: nowPlaying.splitProgress) { _, progress in
+            // (C90: a close of a carried player is a close like any other: without its train the mini-player
+            // never came back.)
+            // (C95: nor under a fold's or an unfold's slide, which moves the app's half as one piece.)
+            guard splitsPlayer, nowPlaying.foldSlide == nil, !nowPlaying.isCarriedAcross || progress < 1 else { return }
+            DuoSplitChrome.apply(progress: progress, halfWidth: splitHalfWidth)
+        }
+        // Closed, the full screen goes with it: the next open is beside the app (C84).
+        .onChange(of: nowPlaying.isPresented) { _, isPresented in
+            if !isPresented { fullScreenPlayer.reset() }
+        }
+        // The Duo folded or unfolded (C83): an open player stays open in its new place. C95 (D275 (1)): it slides
+        // between the half and the whole display with the app's half (`FoldSlide`, played by now playing), its chrome
+        // at rest; only a fold from the inner display's full screen keeps C88's train out to the hinge. With no
+        // player, the chrome is put back as it is at rest.
+        .onChange(of: splitsPlayer) { _, splits in
+            #if DEBUG
+            NSLog("DuoState splits=%d presented=%d phase=%@", splits ? 1 : 0, nowPlaying.isPresented ? 1 : 0, String(describing: scenePhase))
+            #endif
+            // A fold from full screen has no half to widen from (C95).
+            let wasFullScreen = fullScreenPlayer.isOn
+            fullScreenPlayer.reset()
+            nowPlaying.isWidening = false
+            if nowPlaying.isPresented {
+                // Folded, the page is presented again on the cover display, and unfolded that presentation goes: UIKit
+                // slid it up from the foot and away (filmed, before C95 too), under the slide. Both run with no animation.
+                DuoSplitChrome.withoutUIKitAnimations(frames: 2)
+                let slides = !UIAccessibility.isReduceMotionEnabled && (splits || !wasFullScreen)
+                if slides {
+                    let way: PlayerOpening.FoldSlideWay = splits ? .intoSplit : .outOfSplit
+                    nowPlaying.prepareFoldSlide(way, hinge: DuoSplit.hinge(in: window))
+                    // C104: the page's new host plays the slide as it appears. With no new host (a posture that
+                    // went and came back within one update, logged on a return to the app), nobody did: the slide
+                    // stayed prepared for good, and with it neither the swipe right nor the pull down began. If it
+                    // is still waiting a few frames on, it's played from here.
+                    Task { @MainActor in
+                        await DuoSplitChrome.frames(6)
+                        if nowPlaying.foldSlide == way, !nowPlaying.isSplitMoving { nowPlaying.runFoldSlide() }
+                    }
+                }
+                DuoSplitChrome.carried(into: splits, halfWidth: splitHalfWidth, slides: slides)
+            } else if !splits {
+                DuoSplitChrome.reset()
+            }
+        }
+
         .onChange(of: FlightEnds(tab: selection, nowPlaying: nowPlaying.isPresented, overTabs: !overTabsPath.isEmpty, window: window, pages: [homePath.count, newPath.count, libraryPath.count, searchPath.count, hub.path.count])) {
             UnfoldFlight.shared.end()
         }
@@ -221,6 +323,14 @@ struct MainTabView: View {
         }
         #if DEBUG
         .task { importOffer.offerIfAsked(account: account.active?.accountKey.login) }
+        // `-UITestOpenSettings`: Settings opens by itself (a look at its tabs), a second after the launch, or
+        // `-UITestOpenSettingsAfter <seconds>` after it (C103: beside a player already open).
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-UITestOpenSettings") else { return }
+            let wait = UserDefaults.standard.double(forKey: "UITestOpenSettingsAfter")
+            try? await Task.sleep(for: .seconds(wait > 0 ? wait : 1))
+            openOverTabs(.settings)
+        }
         #endif
         // The Missing Music list's quiet note, once per sync of the library (C75, D255).
         .task(id: library.lastSynced) {
@@ -239,20 +349,66 @@ struct MainTabView: View {
     private var withDuoReading: some View {
         withSheets
         // How wide the Duo's side strip is, for the pages below (C17).
-        .readsSideInsets($sideInsets)
-        .readsHinge($hinge)
+        // C104 (D280 (4), (8); logged on the Duo's simulator): once the app is in the background iOS lays the scene out
+        // again for its snapshots, at other sizes (the other display's, the display turned: 669 x 951 for a window of
+        // 678 x 466) and back. Taken as a fold and an unfold, each pass moved an open player to the other
+        // presentation and back (its drags' hand-over lost on the way, so the grabber's swipe right did nothing
+        // after a return to the app), and reset the circle. On the Duo what is reported in the background is only
+        // kept, and taken when the app is back if it still holds (a Duo folded while the app was away).
+        // (What is reported once the app is back is newer than anything kept: the kept one is dropped.)
+        .readsSideInsets(Binding(get: { sideInsets }, set: { new in
+            if defersGeometry {
+                whileAway.sideInsets = new
+            } else {
+                whileAway.sideInsets = nil
+                sideInsets = new
+            }
+        }))
+        .readsHinge(Binding(get: { hinge }, set: { new in
+            if defersGeometry {
+                whileAway.hinge = new
+            } else {
+                whileAway.hinge = nil
+                hinge = new
+            }
+        }))
         .onGeometryChange(for: CGSize.self) { proxy in
             let insets = proxy.safeAreaInsets
             return CGSize(
                 width: proxy.size.width + insets.leading + insets.trailing,
                 height: proxy.size.height + insets.top + insets.bottom
             )
-        } action: { window = $0 }
+        } action: { size in
+            #if DEBUG
+            NSLog("DuoState window %.0fx%.0f phase=%@ hinge=%@ deferred=%d", size.width, size.height, String(describing: scenePhase), String(describing: hinge), defersGeometry ? 1 : 0)
+            #endif
+            if defersGeometry {
+                whileAway.window = size
+            } else {
+                whileAway.window = nil
+                take(window: size)
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase != .background else { return }
+            let kept = whileAway
+            whileAway = AwayGeometry()
+            if let posture = kept.hinge, posture != hinge { withTransaction(\.disablesAnimations, true) { hinge = posture } }
+            if let insets = kept.sideInsets, insets != sideInsets { sideInsets = insets }
+            if let size = kept.window, size != window { take(window: size) }
+        }
         #if DEBUG
         .task { await UITestHooks.openPlayerIfAsked(player: player, nowPlaying: nowPlaying) }
+        .task { await UITestHooks.changeHingeIfAsked(nowPlaying: nowPlaying, hinge: $hinge) }
         .task { await UITestHooks.foldIfAsked(player: player, chrome: duoChrome) }
+        .task { await DuoSplitChrome.scrollIfAsked() }
         #endif
-        .onChange(of: sideInsets.hasRail) { duoChrome.reset() }
+        .onChange(of: sideInsets.hasRail) {
+            #if DEBUG
+            NSLog("DuoState hasRail=%d phase=%@", sideInsets.hasRail ? 1 : 0, String(describing: scenePhase))
+            #endif
+            duoChrome.reset()
+        }
     }
 
     /// The library's sync with the account.
@@ -299,6 +455,11 @@ struct MainTabView: View {
             await hub.probe()
         }
         .onChange(of: scenePhase) { _, phase in
+            #if DEBUG
+            NSLog("DuoState phase=%@ window %.0fx%.0f insets=%.0f,%.0f", String(describing: phase), window.width, window.height, sideInsets.leading, sideInsets.trailing)
+            #endif
+            // (C104: the accent reaches every window again, one made while the app was away too.)
+            if phase == .active { appearance.applyToWindows() }
             if phase == .active { Task { await hub.probe() } }
         }
         .onChange(of: network.isConnected) { _, connected in
@@ -330,6 +491,27 @@ struct MainTabView: View {
         var pages: [Int]
     }
 
+    /// What was reported while the app was in the background (C104): the last of each, nil if none.
+    private struct AwayGeometry {
+        var window: CGSize?
+        var sideInsets: SideInsets?
+        var hinge: HingePosture?
+    }
+
+    /// The Duo in the background: the window's size, its strip and the hinge are iOS's snapshot passes then.
+    /// (A phone takes them as they come, as in 1.1.)
+    private var defersGeometry: Bool { hinge != .none && scenePhase == .background }
+
+    private func take(window size: CGSize) {
+        // On the Duo with no animation: a posture change carries now playing across at once (C83), and the
+        // app's width follows the window, not the open's spring. Phones as in 1.1 (C94).
+        if hinge != .none {
+            withTransaction(\.disablesAnimations, true) { window = size }
+        } else {
+            window = size
+        }
+    }
+
     /// The room the pages' scroll views keep below their content, beyond the system's own (the bottom safe
     /// area); each page takes it with `keepsBottomRoom()`.
     /// The system's bottom inset follows the bar: the open mini-player above it, and 56 pt less with the bar
@@ -346,14 +528,23 @@ struct MainTabView: View {
     /// iPhone 17 Pro, iOS 27.2: 139 pt open, 83 pt folded).
     private static let foldStep: CGFloat = 56
 
-    /// The bar folds on scroll: not on the Duo's cover display, nor before there's a song (above).
-    private var minimizesOnScroll: Bool { !sideInsets.hasRail && player.currentSong != nil }
+    /// The bar folds on scroll: not on the Duo's cover display, nor before there's a song (above), nor beside the
+    /// player on the inner display (C92: the system's minimise ran there under the app's own shrink, D268, and the
+    /// phone's nudges rewrote the page's offset under the finger).
+    private var minimizesOnScroll: Bool { !sideInsets.hasRail && player.currentSong != nil && !narrowsApp }
 
     /// The system's accessory, the mini-player, is on.
     private var showsAccessory: Bool {
         // (Left on under Settings, which covers it, C78.)
+        // (Nor while the Duo's app widens back from beside the player: it returns with the rail, C83.)
+        // (Nor until the tab bar's train is home after that close: then it slides back in, C88.)
         player.currentSong != nil && !isFoldedOnDuo && !narrowsApp
+            && !(splitsPlayer && (nowPlaying.isWidening || SplitMiniReturn.shared.keepsAccessoryAway))
     }
+
+    /// The tab bar's width beside the player: the app's half with its leading safe area, which the bar's container
+    /// takes in too (measured, C88), so up to the hinge.
+    private var splitHalfWidth: CGFloat { DuoSplit.hinge(in: window) }
 
     /// The system's accessory is off while the Duo's mini-player is folded or melting (the circle, the small
     /// capsule or the copy of the capsule stands in for it).
@@ -365,8 +556,12 @@ struct MainTabView: View {
     /// Now playing is open beside the app.
     private var isSplitOpen: Bool { splitsPlayer && nowPlaying.isPresented }
 
-    /// The app is in the half left of the hinge: from the end of the player's open to the start of its close.
-    private var narrowsApp: Bool { isSplitOpen && nowPlaying.isSettled }
+    /// The player is over the whole inner display (C84).
+    private var isFullScreenOpen: Bool { isSplitOpen && fullScreenPlayer.isOn }
+
+    /// The app is in the half left of the hinge: from the start of the player's open to the start of its close,
+    /// changed inside their animations (C83).
+    private var narrowsApp: Bool { isSplitOpen && nowPlaying.isBesideApp }
 
     /// A page asked from outside the app (C39): over the tab underneath, as a page opened from now playing
     /// is; Search's text in the Search tab. Never on the server's tab: Home takes its place.

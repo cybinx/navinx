@@ -281,10 +281,86 @@ struct AlbumPoster: View {
     }
 }
 
-/// The album and playlist pages' filter: Flutter's `GlassSearchField`.
+/// The filter field's slide (C104, D279 (4), the owner: "the filter slides closed, the way it opens in reverse").
+/// The field came and went in one frame, the rows under it jumping by its height (filmed on an iPhone 17 Pro: closing,
+/// one frame with its room empty, then one with rows drawn over the cover). Now its room opens and closes under the
+/// Play and Shuffle row in the app's spring, the field sliding out from under that row and back, the rows moving with
+/// it. Reduce Motion: at once, as before.
+struct FilterSlide: ViewModifier, Animatable {
+    /// 0 gone, 1 shown.
+    var shown: CGFloat
+
+    /// The field's 48 pt and the 12 pt above it.
+    static let height: CGFloat = 60
+    static let spring = Animation.spring(duration: 0.3, bounce: 0)
+
+    var animatableData: CGFloat {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .frame(height: Self.height * min(max(shown, 0), 1), alignment: .bottom)
+            .clipped()
+    }
+}
+
+/// The filter field with its slide: there while `isShown`, and while it slides away (a view taken out of a stack
+/// leaves its room at once, so the field stays in the stack until its room has closed). Under the Play and Shuffle
+/// row, in a stack with no spacing of its own.
+struct SlidingFilter: View {
+    let isShown: Bool
+    let placeholder: String
+    @Binding var text: String
+
+    @State private var isMounted = false
+    @State private var shown: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isMounted {
+                SongFilterField(placeholder: placeholder, text: $text, isActive: isShown)
+                    .padding(.top, 12)
+                    .modifier(FilterSlide(shown: shown))
+            }
+        }
+        .onChange(of: isShown, initial: true) { _, shows in
+            guard !UIAccessibility.isReduceMotionEnabled else {
+                shown = shows ? 1 : 0
+                isMounted = shows
+                return
+            }
+            if shows {
+                // In the stack with no room yet, then its room opens (a view new to the stack has nothing to move from).
+                if !isMounted {
+                    shown = 0
+                    isMounted = true
+                }
+                Task { @MainActor in
+                    guard isShown else { return }
+                    withAnimation(FilterSlide.spring) { shown = 1 }
+                }
+            } else if isMounted {
+                withAnimation(FilterSlide.spring, completionCriteria: .logicallyComplete) {
+                    shown = 0
+                } completion: {
+                    if !isShown { isMounted = false }
+                }
+            }
+        }
+    }
+}
+
+/// The album and playlist pages' filter: Flutter's `GlassSearchField`. It takes the keyboard as it
+/// appears (C85, the owner's ask; Flutter focused it only on a TV), unless it comes back with text
+/// already typed (after Reorder); the page removes it to close it, which puts the keyboard away.
 struct SongFilterField: View {
     let placeholder: String
     @Binding var text: String
+    /// False from the moment it starts to slide away (C104): the keyboard goes then, not once it has gone.
+    var isActive = true
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -292,7 +368,11 @@ struct SongFilterField: View {
             TextField(placeholder, text: $text)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .focused($isFocused)
         }
+        .onAppear { if text.isEmpty { isFocused = true } }
+        .onDisappear { isFocused = false }
+        .onChange(of: isActive) { if !isActive { isFocused = false } }
         .padding(.horizontal, 16)
         .frame(height: 48)
         .appGlass(in: .capsule)
