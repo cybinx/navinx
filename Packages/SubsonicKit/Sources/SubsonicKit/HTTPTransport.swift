@@ -30,31 +30,39 @@ public struct URLSessionTransport: HTTPTransport {
     private let sessions: @Sendable () -> URLSession?
     /// Over the shared `apiSessions` (`init()`): `using` gives a check its own.
     private let shared: Bool
+    /// Sends each request, over HTTP/3 first at a device-certificate server (C110, D285).
+    private let certificates: DeviceCertificates
 
     /// The API's session: ephemeral, so no answer is cached on disk with its signed address. A server that
     /// asks for the device's certificate gets it from `DeviceCertificates` (C45); any other gets none, as before.
     /// A new session whenever that certificate is stored or removed (the re-check, item 1): it's asked for only
-    /// in the TLS handshake, so a kept-alive connection from before would go on without it.
+    /// in the TLS handshake, so a kept-alive connection from before would go on without it. TLS 1.3 at least
+    /// for a profile with a device certificate, 1.2 for every other (D288, `DeviceCertificates.tlsFloor`).
     public static let apiSessions = RenewableSession {
-        URLSession(configuration: .ephemeral, delegate: DeviceChallengeAnswer.shared, delegateQueue: nil)
+        let configuration = URLSessionConfiguration.ephemeral
+        DeviceCertificates.shared.secure(configuration)
+        return URLSession(configuration: configuration, delegate: DeviceChallengeAnswer.shared, delegateQueue: nil)
     }
 
     /// The API's session (`apiSessions`).
     public init() {
         sessions = { URLSessionTransport.apiSessions.session }
         shared = true
+        certificates = .shared
     }
 
     /// A session of the caller's own, used as it is.
-    public init(session: URLSession) {
+    public init(session: URLSession, certificates: DeviceCertificates = .shared) {
         sessions = { session }
         shared = false
+        self.certificates = certificates
     }
 
     /// Over a sign-in check's own API session (`LoginSessions.api`).
     public init(checking sessions: LoginSessions) {
         self.sessions = { sessions.api.openSession }
         shared = false
+        certificates = .shared
     }
 
     /// The shared transport over a check's own sessions; a caller's own session is kept.
@@ -86,7 +94,7 @@ public struct URLSessionTransport: HTTPTransport {
 
     private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         guard let session = sessions() else { throw URLError(.cannotConnectToHost) }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await certificates.data(for: request, on: session)
         guard let http = response as? HTTPURLResponse else { throw SubsonicError.invalidResponse }
         return (data, http)
     }

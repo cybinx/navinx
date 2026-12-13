@@ -64,6 +64,43 @@ public struct MeterClient: Sendable {
         return Self.answer(status: response.statusCode, body: data)
     }
 
+    /// The id Settings' light asks for (N83): 65 characters, one more than any song id the server takes, so
+    /// the server refuses it as "not a song ID" before it asks the music server for anything or keeps anything.
+    static let lightID = String(repeating: "0", count: 65)
+
+    /// Whether this server works out levels at all, for Settings' light (N83): one request for `lightID`,
+    /// whose only yes is the server's own refusal of the id (422, `invalid_id`). The music server's own answer
+    /// to an unknown path is a no; no answer, a server error or a rate limit can't tell.
+    public func light() async -> ServerFeature {
+        var request = URLRequest(
+            url: Self.url(base: baseURL, songID: Self.lightID), cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: SpotifyKeyClient.standardTimeout
+        )
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            let (data, response) = try await auth.load(request, maxBytes: 64 * 1024) { response, data in
+                Self.light(status: response.statusCode, body: data) == .off
+            }
+            return Self.light(status: response.statusCode, body: data)
+        } catch .invalid {
+            return .off
+        } catch {
+            return .unknown
+        }
+    }
+
+    static func light(status: Int, body: Data) -> ServerFeature {
+        switch status {
+        case 422:
+            let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
+            return json?["code"] as? String == "invalid_id" ? .on : .off
+        case 429, 500...599:
+            return .unknown
+        default:
+            return .off
+        }
+    }
+
     static func answer(status: Int, body: Data) -> Answer {
         switch status {
         case 200..<300:

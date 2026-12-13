@@ -1,4 +1,5 @@
 import CryptoKit
+import DeviceIdentity
 import Foundation
 import Synchronization
 
@@ -139,6 +140,8 @@ public actor HubSessions {
     /// certificate changes (`HubClient.session`).
     nonisolated var session: URLSession { givenSession ?? HubClient.session }
     private let givenSession: URLSession?
+    /// What marks each request for HTTP/3 and knocks first where its address wants that (N82).
+    let certificates: DeviceCertificates
     let now: @Sendable () -> Date
     let random: @Sendable (Int) -> Data
     /// How long a call waits for a sign-in on its way, by the sign-in's timeout (`signInWait(limit:)`).
@@ -168,9 +171,10 @@ public actor HubSessions {
 
     init(
         session: URLSession?, now: @escaping @Sendable () -> Date, random: @escaping @Sendable (Int) -> Data,
-        signInWait: @escaping @Sendable (TimeInterval) -> Duration
+        signInWait: @escaping @Sendable (TimeInterval) -> Duration, certificates: DeviceCertificates = .shared
     ) {
         givenSession = session
+        self.certificates = certificates
         self.now = now
         self.random = random
         self.signInWait = signInWait
@@ -198,6 +202,20 @@ public actor HubSessions {
         self.pending = nil
     }
 
+    /// Settings' light for the session sign-in (N83), without asking the server anything or changing what's
+    /// kept: on while a live session serves `account`, off while the old way is used after a refused hello,
+    /// unknown with neither (no sign-in yet, or it ran out). The lights that ask the server send nothing while
+    /// it's unknown, so opening Settings never signs in.
+    public func standing(for account: HubAccount) -> ServerFeature {
+        let slot = account.slot
+        let now = now()
+        if let current, current.slot.serves(slot), current.session.expires.timeIntervalSince(now) > Self.renewMargin {
+            return .on
+        }
+        if fallback.contains(where: { $0.key.serves(slot) && $0.value > now }) { return .off }
+        return .unknown
+    }
+
     // MARK: Sending
 
     /// Sends `request` (built for an address under `account.baseURL`, with no login on it) signed with
@@ -216,12 +234,12 @@ public actor HubSessions {
             case .unreachable:
                 throw .unreachable
             case .login:
-                return try await HubTransport.load(Self.withLogin(request, account.login), session: session, maxBytes: maxBytes)
+                return try await HubTransport.load(Self.withLogin(request, account.login), session: session, maxBytes: maxBytes, certificates: certificates)
             case .session(let current):
                 guard let signed = sign(request, base: account.baseURL, with: current) else {
-                    return try await HubTransport.load(Self.withLogin(request, account.login), session: session, maxBytes: maxBytes)
+                    return try await HubTransport.load(Self.withLogin(request, account.login), session: session, maxBytes: maxBytes, certificates: certificates)
                 }
-                let (data, response) = try await HubTransport.load(signed, session: session, maxBytes: maxBytes)
+                let (data, response) = try await HubTransport.load(signed, session: session, maxBytes: maxBytes, certificates: certificates)
                 guard attempt == 0, isRefusal(response, data),
                       now().timeIntervalSince(current.created) >= Self.freshPeriod else { return (data, response) }
                 stale = current.id
@@ -410,7 +428,9 @@ public actor HubSessions {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-        guard let (data, response) = try? await HubTransport.load(Self.withLogin(request, account.login), session: session)
+        guard let (data, response) = try? await HubTransport.load(
+            Self.withLogin(request, account.login), session: session, certificates: certificates
+        )
         else { return .unreachable }
         switch response.statusCode {
         case 200: return .answer(data)

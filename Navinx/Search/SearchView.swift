@@ -16,11 +16,24 @@ struct SearchView: View {
     /// Kept by `MainTabView`, so now playing can open a page here.
     @Binding var path: [LibraryRoute]
     @State private var query = ""
+    /// What's on screen: the guesses from the phone's library with the server's finds under them.
     @State private var result: SearchResult?
     /// The words `result` was found for; the field may have moved on while the next search waits.
     @State private var resultQuery = ""
+    /// The server's own finds (with the close spellings), and the words they were for.
+    @State private var serverResult: SearchResult?
+    @State private var serverQuery = ""
+    /// The library on the phone, ready to guess from (N74, D300); nil until built and offline.
+    @State private var predictor: PredictiveIndex?
+    /// The guesses for `predictionQuery`, made on every keystroke.
+    @State private var prediction: PredictiveIndex.Prediction?
+    @State private var predictionQuery = ""
+    /// The best guess, shown as the top result under All.
+    @State private var guess: SearchSections.TopResult?
     /// `result` came from the downloads, with no server.
     @State private var resultWasOffline = false
+    /// The artist offered as "Did you mean …?" when nothing matched exactly (C106, D283).
+    @State private var suggestion: Artist?
     @State private var isSearching = false
     /// The words whose search failed: the page says so, with a Retry, until the words change.
     @State private var failedQuery: String?
@@ -78,6 +91,17 @@ struct SearchView: View {
         .environment(\.openLibraryRoute) { path.append($0) }
         // Online and offline search different places: the connection coming back searches the server again.
         .task(id: SearchKey(query: trimmedQuery, hasServer: account.client != nil)) { await searchAfterPause() }
+        // The guesses' index, again whenever the library loads or changes (N74, D300).
+        .task(id: PredictionInputs(
+            account: account.active?.id, artists: library.artists.count, albums: library.allAlbums.count,
+            songs: library.allSongs.count, synced: library.lastSynced
+        )) {
+            let index = await SearchPrediction.index(artists: library.artists, albums: library.allAlbums, songs: library.allSongs)
+            guard !Task.isCancelled else { return }
+            predictor = index
+            // Words typed (or opened by a link) before the index was ready get their guesses now.
+            if !trimmedQuery.isEmpty { await predict(trimmedQuery) }
+        }
         // Siri's or a link's text (C39): searched as if typed, and kept as a recent search.
         .onChange(of: navigator.searchText, initial: true) {
             guard let text = navigator.searchText else { return }
@@ -98,19 +122,45 @@ struct SearchView: View {
         let query = trimmedQuery
         guard !query.isEmpty else {
             result = nil
+            serverResult = nil
+            prediction = nil
+            guess = nil
+            suggestion = nil
             failedQuery = nil
             isSearching = false
             return
         }
         // Coming back to the tab: the results on screen are already these words' (from the server,
         // or from the downloads when offline), so they stay without a new search.
-        if result != nil, resultQuery == query, resultWasOffline == (account.client == nil) {
+        if result != nil, serverQuery == query, resultQuery == query, resultWasOffline == (account.client == nil) {
             isSearching = false
             return
         }
+        await predict(query)
         try? await Task.sleep(for: .milliseconds(250))
         guard !Task.isCancelled else { return }
         await performSearch(query)
+    }
+
+    /// The guesses for `query` from the library on the phone, on every keystroke (N74, D300). With
+    /// none, what's on screen stays until the server answers, so "No results" doesn't flash between letters.
+    private func predict(_ query: String) async {
+        guard account.client != nil, let predictor else {
+            prediction = nil
+            return
+        }
+        let found = await SearchPrediction.predict(query, in: predictor)
+        guard !Task.isCancelled, query == trimmedQuery else { return }
+        prediction = found
+        predictionQuery = query
+        guard !found.isEmpty else { return }
+        compose(for: query)
+        isSearching = false
+    }
+
+    /// The guesses for `query`, when they are for these words.
+    private func predicted(for query: String) -> PredictiveIndex.Prediction? {
+        predictionQuery == query ? prediction : nil
     }
 
     /// One search for `query`; also the Retry. A search the field has moved on from is dropped.
@@ -119,26 +169,84 @@ struct SearchView: View {
         guard let client = account.client else {
             // Offline: the downloaded songs (Flutter `_searchLocal`; Flutter's offline search failed silently).
             result = SearchResult(songs: OfflineLogic.search(downloads.offlineSongs, query: query))
+            serverResult = result
+            serverQuery = query
+            guess = nil
+            suggestion = nil
             resultQuery = query
             resultWasOffline = true
             isSearching = false
             return
         }
-        isSearching = true
+        // With guesses on screen the server's finds join them quietly; without, the spinner shows.
+        let guesses = predicted(for: query)
+        if guesses?.isEmpty ?? true { isSearching = true }
         do {
             let found = try await client.search(query)
             guard !Task.isCancelled, query == trimmedQuery else { return }
-            result = found
-            resultQuery = query
-            resultWasOffline = false
-            isSearching = false
+            // With nothing found, the spinner stays for the close spellings rather than flashing "No results".
+            let nothingExact = found.isEmpty && !SearchPrediction.hasExactGuess(guesses)
+                && !library.playlists.contains { $0.name.lowercased().contains(query.lowercased()) }
+            if !nothingExact { show(found, for: query) }
+            let close = await closeMatches(for: query, exact: found, client: client)
+            guard !Task.isCancelled, query == trimmedQuery else { return }
+            if let close {
+                show(close.result, for: query)
+                suggestion = nothingExact ? close.best : nil
+            } else if nothingExact {
+                show(found, for: query)
+            }
         } catch {
             guard !Task.isCancelled, query == trimmedQuery else { return }
+            isSearching = false
+            // The guesses stay when there are some.
+            if let guesses, !guesses.isEmpty { return }
             // Flutter shows no error here, but then the old results or the empty page stay under the words.
             result = nil
             failedQuery = query
-            isSearching = false
         }
+    }
+
+    /// The server's finds for `query`, under the guesses.
+    private func show(_ found: SearchResult, for query: String) {
+        serverResult = found
+        serverQuery = query
+        suggestion = nil
+        compose(for: query)
+        isSearching = false
+    }
+
+    /// What's on screen for `query`: the guesses in their order, then what only the server found, so
+    /// the server's answer adds rows under the guesses instead of reordering them.
+    private func compose(for query: String) {
+        let guesses = predicted(for: query)
+        result = SearchPrediction.merging(serverQuery == query ? serverResult : nil, under: guesses)
+        guess = guesses?.guess.map(SearchSections.TopResult.init)
+        resultQuery = query
+        resultWasOffline = false
+    }
+
+    /// Artists a letter or two off the words, from the full list kept on the phone (C106, D283), with
+    /// the albums and songs of the closest one or two; nil when none is close or the server has them all.
+    private func closeMatches(for query: String, exact: SearchResult, client: SubsonicClient) async -> (result: SearchResult, best: Artist)? {
+        let artists = await library.loadedArtists()
+        let matches = await Task.detached(priority: .userInitiated) {
+            ArtistSpelling.closeMatches(for: query, in: artists)
+        }.value
+        let exactIDs = Set(exact.artists.map(\.id))
+        let exactNames = Set(exact.artists.map { ArtistSpelling.foldedWords($0.name) })
+        let close = matches.filter { !exactIDs.contains($0.artist.id) && !exactNames.contains(ArtistSpelling.foldedWords($0.artist.name)) }
+        guard let best = close.first, !Task.isCancelled else { return nil }
+        var albums: [Album] = []
+        var songs: [Song] = []
+        for artist in close.filter({ $0.edits == best.edits }).prefix(2).map(\.artist) {
+            async let artistAlbums = try? client.artistAlbums(artistID: artist.id)
+            async let named = try? client.search(artist.name, artistCount: 0, albumCount: 0, songCount: 20)
+            albums += await artistAlbums ?? []
+            songs += (await named)?.songs.filter { CloseMatches.isBy($0, artist) } ?? []
+        }
+        let result = CloseMatches.adding(artists: close.map(\.artist), albums: albums, songs: songs, to: exact)
+        return (result, best.artist)
     }
 
     /// The words behind the results on screen go to "Recent Searches" when one of them is opened.
@@ -273,8 +381,7 @@ struct SearchView: View {
                 return
             }
             let found = try await client.search(trimmedQuery)
-            result = found
-            resultQuery = trimmedQuery
+            show(found, for: trimmedQuery)
             failedQuery = nil
         } catch is CancellationError {
         } catch {
@@ -286,7 +393,7 @@ struct SearchView: View {
 
     @ViewBuilder
     private func results(_ result: SearchResult) -> some View {
-        let sections = SearchSections(result: result, playlists: library.playlists, query: query, filter: filter)
+        let sections = SearchSections(result: result, playlists: library.playlists, query: query, filter: filter, guess: guess)
         if sections.showsNothing {
             VStack(spacing: 0) {
                 SearchMessage(title: "No results found for \"\(resultQuery)\"", detail: "Please check your spelling or try another query.")
@@ -299,6 +406,7 @@ struct SearchView: View {
             .frame(maxWidth: .infinity)
         } else {
             VStack(alignment: .leading, spacing: 0) {
+                if let suggestion { didYouMean(suggestion) }
                 if let top = sections.topResult {
                     sectionTitle("Top result").padding(.bottom, 12)
                     topCard(top, songs: sections.songs)
@@ -363,6 +471,23 @@ struct SearchView: View {
         }
     }
 
+    /// "Did you mean …?": the artist's name goes in the field and is searched (C106, D283).
+    private func didYouMean(_ artist: Artist) -> some View {
+        Button {
+            recents.add(artist.name)
+            runSearch(artist.name)
+        } label: {
+            Text("Did you mean \(Text(artist.name).bold().foregroundStyle(Palette.accent))?")
+                .font(.system(size: 15))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 16)
+        .accessibilityIdentifier("searchDidYouMean")
+    }
+
     /// Online, the song and radio after it (Flutter); offline there's no radio, so the found songs.
     private func play(_ song: Song, among songs: [Song]) {
         saveRecent()
@@ -419,6 +544,15 @@ struct SearchView: View {
 private struct SearchKey: Hashable {
     let query: String
     let hasServer: Bool
+}
+
+/// What the guesses' index is built from (N74, D300): a new account, list or sync builds it again.
+private struct PredictionInputs: Hashable {
+    let account: UUID?
+    let artists: Int
+    let albums: Int
+    let songs: Int
+    let synced: Date?
 }
 
 /// What the server's section is asked for: the words, and whether the server's tab is there.

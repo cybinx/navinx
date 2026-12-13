@@ -77,6 +77,12 @@ public final class DeviceEnrolment: Identifiable {
     private let device: DeviceDescription
     private let attesting: (any EnrolmentAttesting)?
     @ObservationIgnored private var polling = false
+    /// Sent before each application where the address takes knocks (N79): the invite's knock, from the
+    /// code and the username. Nil: none.
+    @ObservationIgnored private let inviteKnock: (@Sendable (_ code: String, _ username: String) async -> Void)?
+    /// The flow opened on the code step without an answer from the server (a knock-only address found in
+    /// DNS, N79): `hello` is asked right after the invite's knock, before the application.
+    @ObservationIgnored private var helloPending: Bool
     /// Called once, when the certificate is stored.
     @ObservationIgnored public var onApproved: @MainActor () -> Void = {}
     /// Called when a request is filed (the app keeps the login, so the request can be found again).
@@ -85,8 +91,11 @@ public final class DeviceEnrolment: Identifiable {
     public init(
         profile: UUID, origin: DeviceOrigin, username: String, hello: EnrollHello, api: any EnrollAPI,
         keys: any DeviceKeyStore, records: DeviceRecords, certificates: DeviceCertificates?,
-        device: DeviceDescription, deviceName: String, attesting: (any EnrolmentAttesting)? = nil
+        device: DeviceDescription, deviceName: String, attesting: (any EnrolmentAttesting)? = nil,
+        inviteKnock: (@Sendable (_ code: String, _ username: String) async -> Void)? = nil, helloPending: Bool = false
     ) {
+        self.inviteKnock = inviteKnock
+        self.helloPending = helloPending
         self.profile = profile
         self.origin = origin
         self.username = username
@@ -166,6 +175,14 @@ public final class DeviceEnrolment: Identifiable {
         }
         step = .sending
         notice = nil
+        // The invite's knock first, where the address takes knocks (N79): a knock-only address answers
+        // nothing before it. Then `hello`, if this flow opened without one.
+        await inviteKnock?(code, username)
+        if helloPending, case .answer(let fresh) = await api.hello() {
+            helloPending = false
+            hello = fresh
+            rule = fresh.devices
+        }
         let key: any DeviceKey
         do {
             // A key with no certificate (an earlier wrong code) is used again; otherwise a new one.

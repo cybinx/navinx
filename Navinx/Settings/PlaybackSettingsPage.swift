@@ -21,6 +21,8 @@ struct PlaybackSettingsPage: View {
     @AppStorage(FadeSettings.durationKey) private var fadeLengthMs = 300
     @AppStorage(RefillSettings.refillCountKey) private var refillCountChoice = 5
     @AppStorage(QueueSyncSettings.enabledKey) private var resumesAcrossDevices = true
+    /// N87: the own playback engine's switch, read when the app starts.
+    @AppStorage(OwnEngineChoice.enabledKey) private var usesOwnEngine = false
 
     var body: some View {
         VStack(spacing: 24) {
@@ -51,6 +53,15 @@ struct PlaybackSettingsPage: View {
             }
             replayGain
             streamingQuality
+            // Not in Flutter (N87): the owner's test switch for Navinx's own playback engine, off by default.
+            // New on screen without a yes: the owner's call before a public release.
+            SettingsSection(title: "EXPERIMENTAL") {
+                SettingsSwitchRow(
+                    title: "New Playback Engine",
+                    subtitle: "For testing: plays FLAC through Navinx's own engine. Takes effect the next time Navinx is opened",
+                    isOn: $usesOwnEngine
+                ) { SettingsGlyph.accent("waveform") }
+            }
         }
         .onChange(of: [preamp, fallbackGain]) { player.reapplyReplayGain() }
         .onChange(of: gainChoice) { player.reapplyReplayGain() }

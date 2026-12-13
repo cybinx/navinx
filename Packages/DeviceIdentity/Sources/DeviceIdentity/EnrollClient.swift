@@ -125,10 +125,14 @@ public protocol EnrollAPI: Sendable {
     /// The same routes over a sign-in check's own sessions, which present only that login's identity
     /// (the review after C56). By default the routes themselves (a stand-in has no sessions).
     func using(_ sessions: LoginSessions) -> any EnrollAPI
+    /// The same routes over `session` alone, HTTP/3 first when `http3` (N79: a move's proof, which presents
+    /// the certificate at an address it wasn't issued for, once). By default the routes themselves.
+    func over(_ session: URLSession, http3: Bool) -> any EnrollAPI
 }
 
 extension EnrollAPI {
     public func using(_ sessions: LoginSessions) -> any EnrollAPI { self }
+    public func over(_ session: URLSession, http3: Bool) -> any EnrollAPI { self }
 }
 
 /// The enrolment routes over HTTP (C44, "The protocol, v1"). Always the profile's **main** address: the
@@ -153,13 +157,18 @@ public struct EnrollClient: EnrollAPI {
     /// The server's clock minus the phone's, from the last answer's `Date` header, for the status proof's
     /// time (it must be within 120 s of the server's).
     private let offset = ClockOffset()
+    /// Where the add-on's `knock` field is kept (C111).
+    private let knocks: KnockDescriptors
+    /// Every request HTTP/3 first, whatever `DeviceCertificates` says of the address (`over`, N79).
+    private var forcesHTTP3 = false
 
     /// `login`: `SubsonicClient.signedLoginQuery(for:)` for `baseURL`. `session`: a fixed one (tests); nil,
     /// the shared `sessions`.
     public init(
         baseURL: URL, login: String, session: URLSession? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() }, knocks: KnockDescriptors = .shared
     ) {
+        self.knocks = knocks
         self.baseURL = baseURL
         self.login = login
         if let session {
@@ -180,6 +189,13 @@ public struct EnrollClient: EnrollAPI {
         return copy
     }
 
+    public func over(_ session: URLSession, http3: Bool) -> any EnrollAPI {
+        var copy = self
+        copy.session = { session }
+        copy.forcesHTTP3 = http3
+        return copy
+    }
+
     /// Ephemeral, no cookies or cache, no redirects followed, the signed-in profile's certificate presented.
     /// A new session whenever the certificate is stored or removed (the re-check, item 1): the gateway asks
     /// for it only in the TLS handshake, so the `hello` after an approval must not travel over a connection
@@ -193,6 +209,7 @@ public struct EnrollClient: EnrollAPI {
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
+        certificates.secure(configuration, for: login) // TLS 1.3 at a device-certificate server (D288)
         let delegate = EnrollSessionDelegate(certificates: certificates, login: login)
         return URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
     }
@@ -205,6 +222,7 @@ public struct EnrollClient: EnrollAPI {
         switch await send(Self.request(Self.route(baseURL, "hello"), timeout: Self.helloTimeout)) {
         case .answer(let json):
             guard let hello = Self.hello(from: json) else { return .notOffered }
+            learnKnock(json)
             return .answer(hello)
         case .refused: return .notOffered
         case .unreachable: return .unreachable
@@ -262,9 +280,14 @@ public struct EnrollClient: EnrollAPI {
         case .answer(let json):
             guard json["v"] as? Int == 1 else { return .refused }
             switch json["state"] as? String {
-            case "pending": return .pending
+            case "pending":
+                learnKnock(json)
+                return .pending
             case "denied": return .denied
-            case "approved": return Self.issued(json).map(StatusResult.approved) ?? .refused
+            case "approved":
+                guard let issued = Self.issued(json) else { return .refused }
+                learnKnock(json)
+                return .approved(issued)
             default: return .refused
             }
         case .refused: return .refused
@@ -282,6 +305,7 @@ public struct EnrollClient: EnrollAPI {
         switch await send(request) {
         case .answer(let json):
             guard json["v"] as? Int == 1, let issued = Self.issued(json) else { return .refused }
+            learnKnock(json)
             return .renewed(issued)
         case .refused: return .refused
         case .unreachable: return .unreachable
@@ -298,6 +322,12 @@ public struct EnrollClient: EnrollAPI {
         return IssuedCertificate(certificate: certificate, issuer: issuer, renewAfter: renewAfter)
     }
 
+    /// Keeps the answer's `knock` field for this address (C111), or forgets one kept when it has none.
+    private func learnKnock(_ json: [String: Any]) {
+        guard let origin = DeviceOrigin(baseURL) else { return }
+        knocks.learn(from: json, origin: origin, offset: offset.value, now: now())
+    }
+
     // MARK: Sending
 
     private enum Answer {
@@ -309,6 +339,7 @@ public struct EnrollClient: EnrollAPI {
     private static func request(_ url: URL, timeout: TimeInterval) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        DeviceCertificates.shared.prepare(&request) // HTTP/3 first at a device-certificate server (C110)
         return request
     }
 
@@ -332,7 +363,12 @@ public struct EnrollClient: EnrollAPI {
         guard isSecure, request.url?.scheme?.lowercased() == "https" else { return .refused }
         var request = request
         request.setValue(login, forHTTPHeaderField: Self.loginHeader)
-        guard let current = session(), let (data, response) = try? await current.data(for: request),
+        if forcesHTTP3 { request.assumesHTTP3Capable = true }
+        guard let current = session() else { return .unreachable }
+        if request.assumesHTTP3Capable, let url = request.url {
+            await DeviceCertificates.shared.knock(before: url, on: current) // C111
+        }
+        guard let (data, response) = try? await current.data(for: request),
               let http = response as? HTTPURLResponse else { return .unreachable }
         if let date = http.value(forHTTPHeaderField: "Date").flatMap(Self.httpDate),
            let correction = Self.clockCorrection(serverDate: date, now: now()) {

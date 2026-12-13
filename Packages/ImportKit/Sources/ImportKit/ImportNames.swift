@@ -13,8 +13,9 @@ public enum VersionMark: String, Sendable, Hashable, Codable, CaseIterable {
 ///
 /// Plain: lower case; accents, width and punctuation dropped; "&" and "+" read as "and"; a leading
 /// "the" dropped; "(feat. …)", "feat. …" and "(with …)" dropped; version marks taken out (`VersionMark`);
-/// an album's " - Single" and " - EP" dropped. A bracketed or " - " part that isn't one of these stays in
-/// the name ("(Don't Fear) The Reaper", "Song - Part 2").
+/// an album's " - Single" and " - EP" dropped; parts that only say how a copy was put out dropped too
+/// ("(Official Audio)", "(Prod. by …)", " - Single Version", " - From \"A Film\"", C116). A bracketed or
+/// " - " part that isn't one of these stays in the name ("(Don't Fear) The Reaper", "Song - Part 2").
 public enum ImportNames {
     /// The key a song's title is compared by.
     public static func titleKey(_ title: String) -> String {
@@ -45,7 +46,7 @@ public enum ImportNames {
     /// with a comma or "&" in it ("Tyler, the Creator") also matches whole, by `artistKey`.
     public static func artistParts(_ name: String) -> [String] {
         var text = " " + fold(name) + " "
-        for separator in [" featuring ", " feat. ", " feat ", " ft. ", " with ", " & ", " + ", ",", ";", " / "] {
+        for separator in [" featuring ", " feat. ", " feat ", " ft. ", " with ", " & ", " + ", ",", ";", " / ", "\u{2022}", " vs. ", " vs "] {
             text = text.replacingOccurrences(of: separator, with: "\u{1}")
         }
         return text.split(separator: "\u{1}").map { compact(String($0)) }.filter { !$0.isEmpty }
@@ -64,16 +65,62 @@ public enum ImportNames {
         return false
     }
 
-    /// The words a server search is asked with: the plain title (marks and "feat." dropped) and the
-    /// first artist's name, with spaces kept.
+    /// The key a song's title is compared by when its plain key finds nothing (C116): the plain title's
+    /// words without the words a copy's name picks up ("snippet", "extended", "official audio", "HQ"…),
+    /// and without anything from "prod." on. Never sure on its own: the matcher also wants the artist and
+    /// about the same length.
+    public static func looseTitleKey(_ title: String) -> String {
+        compact(looseWords(parse(title, isAlbum: false).core))
+    }
+
+    /// The words a server search is asked with: the plain title (marks, "feat." and a copy's extra words
+    /// dropped) and the first artist's name, with spaces kept.
     public static func searchWords(_ text: String, isAlbum: Bool = false) -> String {
-        words(parse(text, isAlbum: isAlbum).core)
+        let core = parse(text, isAlbum: isAlbum).core
+        let loose = isAlbum ? words(core) : looseWords(core)
+        return loose.isEmpty ? words(core) : loose
+    }
+
+    /// A title that names its artist first, as a file added to a playlist by hand does ("Artist - Title",
+    /// "artist title (official audio)"), split where the start is an artist `isArtist` knows (C116). Nil
+    /// when no known artist starts it, or nothing would be left of the title.
+    public static func splitArtist(fromTitle title: String, isArtist: (String) -> Bool) -> (artist: String, title: String)? {
+        let folded = fold(title)
+        // "Artist - Title": the part before the first spaced dash.
+        for dash in [" - ", "- ", " -"] {
+            if let range = folded.range(of: dash) {
+                let artist = String(folded[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+                let rest = String(folded[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                if !artist.isEmpty, !rest.isEmpty, isArtist(artist) { return (artist, rest) }
+            }
+        }
+        // "artist title": the longest run of up to four first words that is an artist.
+        let scalars = Array(folded.unicodeScalars)
+        var ends: [Int] = []
+        var inWord = false
+        for (offset, scalar) in scalars.enumerated() {
+            let isWordScalar = CharacterSet.alphanumerics.contains(scalar)
+            if inWord, !isWordScalar { ends.append(offset) }
+            inWord = isWordScalar
+        }
+        if inWord { ends.append(scalars.count) }
+        guard ends.count > 1 else { return nil }
+        for count in stride(from: min(4, ends.count - 1), through: 1, by: -1) {
+            var head = String.UnicodeScalarView()
+            head.append(contentsOf: scalars[..<ends[count - 1]])
+            var tail = String.UnicodeScalarView()
+            tail.append(contentsOf: scalars[ends[count - 1]...])
+            let artist = String(head)
+            let rest = String(tail).trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-:|")))
+            if !rest.isEmpty, isArtist(artist) { return (artist, rest) }
+        }
+        return nil
     }
 
     /// The first artist of a credit, as search words.
     public static func firstArtistWords(_ name: String) -> String {
         var text = fold(name)
-        for separator in [" featuring ", " feat. ", " feat ", " ft. ", " with ", " & ", ",", ";", " / "] {
+        for separator in [" featuring ", " feat. ", " feat ", " ft. ", " with ", " & ", ",", ";", " / ", "\u{2022}"] {
             if let range = text.range(of: separator) { text = String(text[..<range.lowerBound]) }
         }
         return words(text)
@@ -107,6 +154,22 @@ public enum ImportNames {
     static func words(_ text: String) -> String {
         let scalars = text.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : " " }
         return String(scalars).split(separator: " ").joined(separator: " ")
+    }
+
+    /// Words a copy of a song picks up in its name that say nothing about the recording.
+    static let copyWords: Set<String> = [
+        "official", "audio", "video", "music", "lyric", "lyrics", "visualizer", "visualiser", "hq", "hd",
+        "explicit", "clean", "snippet", "extended", "edit", "version",
+    ]
+
+    /// `words` without a copy's words, and without anything from "prod" or "produced" on.
+    static func looseWords(_ text: String) -> String {
+        var kept: [Substring] = []
+        for word in words(text).split(separator: " ") {
+            if word == "prod" || word == "produced" { break }
+            if !copyWords.contains(String(word)) { kept.append(word) }
+        }
+        return kept.joined(separator: " ")
     }
 
     struct Parsed {
@@ -170,7 +233,20 @@ public enum ImportNames {
         let wordList = words(part).split(separator: " ").map(String.init)
         let wordSet = Set(wordList)
         guard let first = wordList.first else { return .kept }
-        if ["feat", "featuring", "ft", "with"].contains(first) { return .feature }
+        if ["feat", "featuring", "ft", "with"].contains(first) || part.hasPrefix("w/") { return .feature }
+        // How a copy was put out, not which recording it is (C116): "(Official Audio)", "[HQ]",
+        // "(Prod. by …)", " - Single Version", " - Original Mix", " - From \"A Film\"".
+        if first == "prod" || first == "produced" { return .dropped }
+        if wordSet.isSubset(of: copyWords.subtracting(["snippet", "extended", "edit"])) { return .dropped }
+        if wordSet.count > 1, wordSet.contains("version"),
+           wordSet.subtracting(["version"]).isSubset(of: ["single", "album", "original", "main", "stereo", "lp"]) {
+            return .dropped
+        }
+        if wordList == ["original", "mix"] || wordList == ["stereo"] { return .dropped }
+        if first == "from", wordList.count > 1,
+           part.contains("\"") || !wordSet.isDisjoint(with: ["soundtrack", "motion", "picture", "film", "movie", "series"]) {
+            return .dropped
+        }
         if part.contains("remaster") { return .mark(.remaster) }
         if isAlbum, wordList == ["single"] || wordList == ["ep"] { return .dropped }
         if wordSet.contains("live") { return .mark(.live) }

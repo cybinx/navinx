@@ -35,7 +35,8 @@ nonisolated struct SearchSections: Equatable {
         topResult == nil && songs.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty
     }
 
-    init(result: SearchResult, playlists allPlaylists: [Playlist], query: String, filter: SearchFilter) {
+    /// `guess` is the predicted best guess (N74, D300): under All it is the top result.
+    init(result: SearchResult, playlists allPlaylists: [Playlist], query: String, filter: SearchFilter, guess: TopResult? = nil) {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let matching = allPlaylists.filter { $0.name.lowercased().contains(query) }
         isEmpty = result.isEmpty && matching.isEmpty
@@ -43,7 +44,9 @@ nonisolated struct SearchSections: Equatable {
 
         // Flutter shows a top result under All and Songs only; under Songs, artists can't take it.
         if filter == .all || filter == .songs {
-            if filter == .all, let artist = result.artists.first {
+            if filter == .all, let guess {
+                topResult = guess
+            } else if filter == .all, let artist = result.artists.first {
                 topResult = .artist(artist)
             } else if let song = result.songs.first {
                 topResult = .song(song)
@@ -95,5 +98,73 @@ nonisolated struct RecentSearches: Equatable {
 
     mutating func clear() {
         queries = []
+    }
+}
+
+/// The close spellings of an artist's name (C106, D283), added under what the server found: the
+/// artists, then their albums and songs, each left out where the server already has it.
+nonisolated enum CloseMatches {
+    static func adding(artists: [Artist], albums: [Album], songs: [Song], to exact: SearchResult) -> SearchResult {
+        var result = exact
+        let artistIDs = Set(exact.artists.map(\.id))
+        result.artists += artists.filter { !artistIDs.contains($0.id) }
+        let albumIDs = Set(exact.albums.map(\.id))
+        result.albums += albums.filter { !albumIDs.contains($0.id) }.removingRepeats()
+        let songIDs = Set(exact.songs.map(\.id))
+        result.songs += songs.filter { !songIDs.contains($0.id) }.removingRepeats()
+        return result
+    }
+
+    /// The song is the artist's: by ID, among its credits, or by the same name.
+    static func isBy(_ song: Song, _ artist: Artist) -> Bool {
+        if song.artistID == artist.id || song.artists?.contains(where: { $0.id == artist.id }) == true { return true }
+        guard let name = song.artist else { return false }
+        return ArtistSpelling.foldedWords(name) == ArtistSpelling.foldedWords(artist.name)
+    }
+}
+
+private extension Array where Element: Identifiable {
+    nonisolated func removingRepeats() -> [Element] {
+        var seen = Set<Element.ID>()
+        return filter { seen.insert($0.id).inserted }
+    }
+}
+
+/// Search's guesses as the words are typed (N74, D300): the library on the phone, asked on every
+/// keystroke before the server's search; the server's finds go under them.
+nonisolated enum SearchPrediction {
+    /// The index of the library's artists, albums and songs, built off the main actor.
+    @concurrent static func index(artists: [Artist], albums: [Album], songs: [Song]) async -> PredictiveIndex {
+        PredictiveIndex(artists: artists, albums: albums, songs: songs)
+    }
+
+    /// The guesses for `query`, off the main actor.
+    @concurrent static func predict(_ query: String, in index: PredictiveIndex) async -> PredictiveIndex.Prediction {
+        index.predict(query)
+    }
+
+    /// The guesses first, in their order, then what only the server found; without guesses, the
+    /// server's as they came.
+    static func merging(_ server: SearchResult?, under prediction: PredictiveIndex.Prediction?) -> SearchResult {
+        guard let prediction, !prediction.isEmpty else { return server ?? SearchResult() }
+        guard let server else { return prediction.result }
+        return CloseMatches.adding(artists: server.artists, albums: server.albums, songs: server.songs, to: prediction.result)
+    }
+
+    /// The guesses are good enough to stand for an exact find: a name starts with the words, not only
+    /// a letter or two off ("Did you mean" is for those).
+    static func hasExactGuess(_ prediction: PredictiveIndex.Prediction?) -> Bool {
+        guard let quality = prediction?.bestQuality else { return false }
+        return quality <= .wordStart
+    }
+}
+
+extension SearchSections.TopResult {
+    nonisolated init(_ guess: PredictiveIndex.Guess) {
+        switch guess {
+        case .artist(let artist): self = .artist(artist)
+        case .album(let album): self = .album(album)
+        case .song(let song): self = .song(song)
+        }
     }
 }

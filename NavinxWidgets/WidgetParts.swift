@@ -3,9 +3,9 @@ import SwiftUI
 import UIKit
 import WidgetKit
 
-/// The app's default accent, purple `8B5CF6` (`AppearanceModel.Accent.standard`, D193): the widgets
-/// don't follow the accent chosen in the app.
-let navinxAccent = Color(red: 0x8B / 255, green: 0x5C / 255, blue: 0xF6 / 255)
+/// The app's default accent, red `FA243C` (`AppearanceModel.Accent.standard`, D331; purple D193 to N83):
+/// the widgets don't follow the accent chosen in the app.
+let navinxAccent = Color(red: 0xFA / 255, green: 0x24 / 255, blue: 0x3C / 255)
 
 /// One snapshot, as every widget's timeline entry carries it.
 struct SnapshotEntry: TimelineEntry {

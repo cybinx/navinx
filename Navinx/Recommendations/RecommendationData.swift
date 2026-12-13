@@ -328,11 +328,18 @@ nonisolated struct RecommendationData: Codable, Sendable, Equatable {
         return min(max(score, 0), 1)
     }
 
-    private func sortedByScore(_ songs: [Song], jitter: Double, limit: Int, hour: Int) -> [Song] {
+    /// Each song's score plus a nudge of up to `jitter`: drawn from `seed` for this row and song when
+    /// there is one (Home's rows, N78, D302), else at random.
+    private func sortedByScore(_ songs: [Song], jitter: Double, limit: Int, hour: Int, seed: FeedSeed?, row: String) -> [Song] {
         guard !songs.isEmpty else { return [] }
         let ranking = ranking(hour: hour)
+        func nudge(_ song: Song) -> Double {
+            guard jitter > 0 else { return 0 }
+            guard let seed else { return Double.random(in: 0..<jitter) }
+            return seed.noise(row: row, songID: song.id) * jitter
+        }
         return songs
-            .map { (song: $0, score: score($0, ranking: ranking) + (jitter > 0 ? Double.random(in: 0..<jitter) : 0)) }
+            .map { (song: $0, score: score($0, ranking: ranking) + nudge($0)) }
             .sorted { $0.score > $1.score }
             .prefix(limit)
             .map(\.song)
@@ -341,9 +348,9 @@ nonisolated struct RecommendationData: Codable, Sendable, Equatable {
     // MARK: The lists
 
     /// Flutter `getPersonalizedFeed`: Home's "Made For You".
-    func tailoredFeed(_ songs: [Song], limit: Int, hour: Int) -> [Song] {
+    func tailoredFeed(_ songs: [Song], limit: Int, hour: Int, seed: FeedSeed? = nil) -> [Song] {
         guard isEnabled, !songs.isEmpty else { return Array(songs.prefix(limit)) }
-        return sortedByScore(songs, jitter: Weight.shuffleNoise, limit: limit, hour: hour)
+        return sortedByScore(songs, jitter: Weight.shuffleNoise, limit: limit, hour: hour, seed: seed, row: "tailored")
     }
 
     /// Flutter `getListenAgain`: what was played last, latest first.
@@ -377,7 +384,7 @@ nonisolated struct RecommendationData: Codable, Sendable, Equatable {
         return sorted.prefix(limit).map(\.song)
     }
 
-    func instantPicks(_ songs: [Song], limit: Int, hour: Int) -> [Song] {
+    func instantPicks(_ songs: [Song], limit: Int, hour: Int, seed: FeedSeed? = nil) -> [Song] {
         guard isEnabled, !songs.isEmpty else { return [] }
         let artists = Set(topArtists(5))
         let genres = Set(topGenres(4))
@@ -391,11 +398,11 @@ nonisolated struct RecommendationData: Codable, Sendable, Equatable {
                 .filter { !recent.contains($0.id) && !chosen.contains($0.id) }
                 .prefix(limit - candidates.count)
         }
-        return sortedByScore(candidates, jitter: 0.05, limit: limit, hour: hour)
+        return sortedByScore(candidates, jitter: 0.05, limit: limit, hour: hour, seed: seed, row: "instant")
     }
 
     /// Flutter `getDiscoverMix`: unheard songs, preferring your genres by artists you don't play much.
-    func explorerBlend(_ songs: [Song], limit: Int, hour: Int) -> [Song] {
+    func explorerBlend(_ songs: [Song], limit: Int, hour: Int, seed: FeedSeed? = nil) -> [Song] {
         guard isEnabled, !songs.isEmpty else { return [] }
         let genres = Set(topGenres(5))
         let artists = Set(topArtists(10))
@@ -409,11 +416,11 @@ nonisolated struct RecommendationData: Codable, Sendable, Equatable {
         if pool.isEmpty { pool = inGenre }
         if pool.isEmpty { pool = unheard }
         if pool.isEmpty { pool = songs.filter { !recent.contains($0.id) } }
-        return sortedByScore(pool, jitter: 0.30, limit: limit, hour: hour)
+        return sortedByScore(pool, jitter: 0.30, limit: limit, hour: hour, seed: seed, row: "explorer")
     }
 
     /// Flutter `generateMixes`, in its order. A mix of one artist or genre needs at least 5 songs.
-    func mixes(_ songs: [Song], hour: Int) -> [SongMix] {
+    func mixes(_ songs: [Song], hour: Int, seed: FeedSeed? = nil) -> [SongMix] {
         guard isEnabled, !songs.isEmpty else { return [] }
         var mixes: [SongMix] = []
         func add(_ name: String, _ list: [Song], minimum: Int = 1) {
@@ -425,18 +432,18 @@ nonisolated struct RecommendationData: Codable, Sendable, Equatable {
                 mixes.append(SongMix(name: name, songs: list))
             }
         }
-        add("Quick Picks", instantPicks(songs, limit: 20, hour: hour))
-        add("Discover Mix", explorerBlend(songs, limit: 20, hour: hour))
+        add("Quick Picks", instantPicks(songs, limit: 20, hour: hour, seed: seed))
+        add("Discover Mix", explorerBlend(songs, limit: 20, hour: hour, seed: seed))
         for artist in topArtists(3) {
-            add("\(artist) Mix", sortedByScore(songs.filter { $0.artist == artist }, jitter: 0.08, limit: 15, hour: hour), minimum: 5)
+            add("\(artist) Mix", sortedByScore(songs.filter { $0.artist == artist }, jitter: 0.08, limit: 15, hour: hour, seed: seed, row: "artist|\(artist)"), minimum: 5)
         }
         for genre in topGenres(2) {
-            add("\(genre) Mix", sortedByScore(songs.filter { $0.genre == genre }, jitter: 0.10, limit: 15, hour: hour), minimum: 5)
+            add("\(genre) Mix", sortedByScore(songs.filter { $0.genre == genre }, jitter: 0.10, limit: 15, hour: hour, seed: seed, row: "genre|\(genre)"), minimum: 5)
         }
         if let genre = timePatterns[hour]?.max(by: { $0.value < $1.value })?.key {
             add(
                 "\(Self.timeLabel(hour)) Vibes",
-                sortedByScore(songs.filter { $0.genre == genre }, jitter: 0.10, limit: 15, hour: hour),
+                sortedByScore(songs.filter { $0.genre == genre }, jitter: 0.10, limit: 15, hour: hour, seed: seed, row: "hour|\(genre)"),
                 minimum: 5
             )
         }

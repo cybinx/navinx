@@ -78,6 +78,9 @@ nonisolated final class BackgroundDownloader: NSObject, DownloadTransport, URLSe
             configuration.sessionSendsLaunchEvents = true
             configuration.allowsCellularAccess = true
             configuration.httpMaximumConnectionsPerHost = 6
+            // TLS 1.3 at a device-certificate server (D288); made once a launch, so a certificate first
+            // stored while the app runs takes effect at the next (the gateway itself takes only 1.3).
+            DeviceCertificates.shared.secure(configuration)
             let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
             storedSession = session
             return session
@@ -190,6 +193,12 @@ nonisolated final class BackgroundDownloader: NSObject, DownloadTransport, URLSe
         let session = session
         let key = self.key(for: destination)
         var request = URLRequest(url: url)
+        // N82: HTTP/3 first and the knock where the address wants them (a device-certificate or knocking
+        // address), as every other request to the server: a knock-only name drops TCP. Every other server's
+        // task is the one it always got.
+        let certificates = DeviceCertificates.shared
+        let marked = certificates.prepare(&request)
+        if marked { await certificates.knock(before: url, on: session) } // the session's first HTTP/3 connection (C111)
         if wifiOnly {
             request.allowsCellularAccess = false
             request.allowsExpensiveNetworkAccess = false
@@ -201,8 +210,9 @@ nonisolated final class BackgroundDownloader: NSObject, DownloadTransport, URLSe
                 if Self.canJoin(leftover.originalRequest, as: request) { return leftover }
                 stale = leftover
             }
-            // The user's own as before C37; only Smart Downloads' carry the request's limits.
-            let task = wifiOnly ? session.downloadTask(with: request) : session.downloadTask(with: url)
+            // The user's own as before C37 at every other server; Smart Downloads' carry the request's
+            // limits, and a marked one its HTTP/3 hint (N82).
+            let task = wifiOnly || marked ? session.downloadTask(with: request) : session.downloadTask(with: url)
             task.taskDescription = key
             return task
         }

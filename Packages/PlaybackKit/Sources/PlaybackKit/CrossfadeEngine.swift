@@ -29,7 +29,7 @@ public final class CrossfadeEngine: AudioEngine {
     private var rate: Float = 1
 
     // The crossfade lined up for the current song.
-    private var plan: (url: URL, crossfade: Crossfade)?
+    private var plan: (source: SongSource, crossfade: Crossfade)?
     /// Whether the idle child holds `plan`'s song, paused at its start.
     private var isPreloaded = false
     /// What each child last reported, by index.
@@ -93,7 +93,7 @@ public final class CrossfadeEngine: AudioEngine {
 
     // MARK: Commands
 
-    public func load(_ url: URL, start: TimeInterval, next: URL?) {
+    public func load(_ source: SongSource, start: TimeInterval, next: SongSource?) {
         endOverlap()
         dropPlan()
         cancelFade()
@@ -101,18 +101,18 @@ public final class CrossfadeEngine: AudioEngine {
         wantsPlay = false
         durations[active] = nil
         applyVolumes()
-        children[active].load(url, start: start, next: next)
+        children[active].load(source, start: start, next: next)
     }
 
-    public func setNext(_ url: URL?, crossfade: Crossfade?) {
-        guard let url, let crossfade, crossfade.length > 0 else {
+    public func setNext(_ source: SongSource?, crossfade: Crossfade?) {
+        guard let source, let crossfade, crossfade.length > 0 else {
             dropPlan()
-            children[active].setNext(url)
+            children[active].setNext(source)
             return
         }
         children[active].setNext(nil)
         dropPlan()
-        plan = (url, crossfade)
+        plan = (source, crossfade)
     }
 
     public func advanceToNext() {
@@ -250,7 +250,7 @@ public final class CrossfadeEngine: AudioEngine {
         if !isPreloaded, seconds >= start - Self.preloadLead * Double(rate) {
             isPreloaded = true
             durations[idle] = nil
-            children[idle].load(plan.url, start: 0, next: nil)
+            children[idle].load(plan.source, start: 0, next: nil)
             children[idle].volume = 0
         }
         // Ticks come every quarter of a song-second: half a tick early puts the start on time on average.

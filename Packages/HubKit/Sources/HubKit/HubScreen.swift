@@ -702,7 +702,7 @@ extension LenientEnum {
 }
 
 /// An array element that decodes as nil instead of failing the array.
-private struct Lenient<Value: Decodable>: Decodable {
+struct Lenient<Value: Decodable>: Decodable {
     let value: Value?
 
     init(from decoder: any Decoder) throws {

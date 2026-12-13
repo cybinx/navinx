@@ -1,0 +1,88 @@
+{
+  "present": "sheet",
+  "screen": {
+    "v": 1,
+    "id": "invite",
+    "title": "",
+    "sheetHeight": 420,
+    "sections": [
+      {
+        "id": "invite",
+        "card": "none",
+        "parts": [
+          {
+            "type": "text",
+            "id": "inviteTitle",
+            "text": "Invite riley",
+            "style": "headline",
+            "symbol": "envelope"
+          },
+          {
+            "type": "text",
+            "id": "inviteTo",
+            "gap": 10,
+            "text": "riley@example.org",
+            "style": "subhead",
+            "label": "Code goes to",
+            "labelWidth": 104
+          },
+          {
+            "type": "choice",
+            "id": "invitePlace",
+            "gap": 12,
+            "options": [
+              {
+                "id": "home",
+                "label": "Home network"
+              },
+              {
+                "id": "address",
+                "label": "One address"
+              },
+              {
+                "id": "anywhere",
+                "label": "Anywhere"
+              }
+            ],
+            "value": "home",
+            "action": {
+              "id": "place",
+              "sends": [
+                "invitePlace",
+                "inviteAddress"
+              ]
+            }
+          },
+          {
+            "type": "text",
+            "id": "invitePlaceNote",
+            "gap": 8,
+            "text": "The code works only from your home network.",
+            "style": "caption"
+          },
+          {
+            "type": "button",
+            "id": "inviteSend",
+            "gap": 14,
+            "label": "Send invite",
+            "style": "prominent",
+            "action": {
+              "id": "invite",
+              "sends": [
+                "invitePlace",
+                "inviteAddress"
+              ]
+            }
+          },
+          {
+            "type": "text",
+            "id": "inviteNote",
+            "gap": 12,
+            "text": "It works once, within 24 hours. Their phone then shows four words to read to you.",
+            "style": "caption"
+          }
+        ]
+      }
+    ]
+  }
+}

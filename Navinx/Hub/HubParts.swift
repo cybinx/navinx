@@ -466,7 +466,23 @@ struct HubRowView: View {
     private var hasStatus: Bool { part.symbol != nil || part.busy }
 
     var body: some View {
-        if let action = part.action {
+        if let action = part.action, let button = part.button, pill == nil {
+            // A row that opens something and has its own button (C117's artists): the button beside the
+            // row's tap, not inside it, so each takes its own touches.
+            HStack(spacing: 12) {
+                Button {
+                    Task { await model.post(action, from: page, control: part.id ?? action.id) }
+                } label: {
+                    content(withButton: false).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(page.isSending)
+                .accessibilityElement(children: .combine)
+                HubButtonView(button: button, page: page)
+            }
+            .accessibilityElement(children: .contain)
+            .hubIdentifier(part.id)
+        } else if let action = part.action {
             Button {
                 Task { await model.post(action, from: page, control: part.id ?? action.id) }
             } label: {
@@ -487,7 +503,9 @@ struct HubRowView: View {
         }
     }
 
-    private var content: some View {
+    private var content: some View { content(withButton: true) }
+
+    private func content(withButton: Bool) -> some View {
         HStack(alignment: pill == nil ? .center : .top, spacing: pill == nil ? 12 : 14) {
             if coverSize == nil, hasStatus {
                 status(size: 20).frame(width: 22)
@@ -508,7 +526,7 @@ struct HubRowView: View {
             if coverSize != nil, hasStatus {
                 status(size: 22)
             }
-            if let button = part.button, pill == nil {
+            if withButton, let button = part.button, pill == nil {
                 HubButtonView(button: button, page: page)
             }
         }

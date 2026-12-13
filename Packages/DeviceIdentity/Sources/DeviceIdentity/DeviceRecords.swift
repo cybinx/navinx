@@ -66,6 +66,11 @@ public struct DeviceRecords: @unchecked Sendable {
         defaults.set(try? JSONEncoder().encode(list), forKey: Self.recordsKey)
     }
 
+    /// The profile whose request or certificate is for `origin`, if any (N79: whose key knocks there).
+    public func profile(at origin: DeviceOrigin) -> UUID? {
+        all().sorted { $0.key < $1.key }.first { $0.value.belongs(to: origin) }.flatMap { UUID(uuidString: $0.key) }
+    }
+
     private func all() -> [String: Record] {
         guard let data = defaults.data(forKey: Self.recordsKey),
               let list = try? JSONDecoder().decode([String: Record].self, from: data) else { return [:] }

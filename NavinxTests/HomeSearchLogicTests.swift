@@ -20,7 +20,7 @@ private func playlist(_ name: String) -> Playlist { Playlist(id: name, name: nam
 
     @Test func aFeedComesFromTheLibraryEvenBeforeAnyListening() {
         let songs = (0..<30).map { song("\($0)") }
-        let feed = HomeFeed.make(data: RecommendationData(), songs: songs, hour: 9)
+        let feed = HomeFeed.make(data: RecommendationData(), songs: songs, hour: 9, seed: seed)
         #expect(feed.personalized.count == 12)
         #expect(feed.heavyRotation.count == 10)
         #expect(feed.replayPicks.isEmpty)
@@ -30,19 +30,83 @@ private func playlist(_ name: String) -> Playlist { Playlist(id: name, name: nam
     @Test func switchedOffOrEmptyThereIsNoFeed() {
         var off = RecommendationData()
         off.isEnabled = false
-        #expect(HomeFeed.make(data: off, songs: [song("a")], hour: 9) == HomeFeed())
-        #expect(HomeFeed.make(data: RecommendationData(), songs: [], hour: 9) == HomeFeed())
-        #expect(HomeFeed.key(data: off, songs: [song("a")]).isEmpty)
-        #expect(HomeFeed.key(data: RecommendationData(), songs: []).isEmpty)
+        #expect(HomeFeed.make(data: off, songs: [song("a")], hour: 9, seed: seed) == HomeFeed())
+        #expect(HomeFeed.make(data: RecommendationData(), songs: [], hour: 9, seed: seed) == HomeFeed())
+        #expect(HomeFeed.key(data: off, songCount: 1, isLibraryWhole: true, seed: seed).isEmpty)
+        #expect(HomeFeed.key(data: RecommendationData(), songCount: 0, isLibraryWhole: true, seed: seed).isEmpty)
     }
 
     @Test func theFeedIsRankedAgainAfterEachNewSong() {
         var data = RecommendationData()
-        let songs = [song("a"), song("b")]
-        let before = HomeFeed.key(data: data, songs: songs)
-        #expect(before == HomeFeed.key(data: data, songs: songs))
+        let before = HomeFeed.key(data: data, songCount: 500, isLibraryWhole: true, seed: seed)
+        #expect(before == HomeFeed.key(data: data, songCount: 500, isLibraryWhole: true, seed: seed))
         data.record(.started(song("a")))
-        #expect(before != HomeFeed.key(data: data, songs: songs))
+        #expect(before != HomeFeed.key(data: data, songCount: 500, isLibraryWhole: true, seed: seed))
+    }
+
+    // MARK: Held still (N78, D302)
+
+    private let seed = FeedSeed(value: 7)
+
+    private func library(_ count: Int) -> [Song] {
+        (0..<count).map { Song(id: "s\($0)", title: "Song \($0)", artist: "Artist \($0 % 7)", genre: "Genre \($0 % 3)") }
+    }
+
+    /// Plays to give the mixes something to work from.
+    private func listened() -> RecommendationData {
+        var data = RecommendationData()
+        for song in library(40).prefix(15) {
+            data.record(.started(song))
+            data.record(.finished(song, played: 200, duration: 200, end: .ended))
+        }
+        return data
+    }
+
+    @Test func theSameSeedGivesTheSameFeed() {
+        let data = listened()
+        let songs = library(400)
+        let first = HomeFeed.make(data: data, songs: songs, hour: 9, seed: seed)
+        #expect(first == HomeFeed.make(data: data, songs: songs, hour: 9, seed: seed))
+        #expect(first.mixes.count > 2)
+        #expect(first != HomeFeed.make(data: data, songs: songs, hour: 9, seed: FeedSeed(value: 8)))
+    }
+
+    @Test func aFewMoreSongsKeepMostOfThePicks() {
+        let data = listened()
+        let before = HomeFeed.make(data: data, songs: library(400), hour: 9, seed: seed).personalized
+        let after = HomeFeed.make(data: data, songs: library(410), hour: 9, seed: seed).personalized
+        #expect(Set(before.map(\.id)).intersection(after.map(\.id)).count >= before.count * 2 / 3)
+    }
+
+    @Test func songsArrivingDuringTheFirstSyncDoNotRankAgain() {
+        let data = RecommendationData()
+        // Too few to fill the rows: each arrival ranks.
+        #expect(HomeFeed.key(data: data, songCount: 10, isLibraryWhole: false, seed: seed)
+            != HomeFeed.key(data: data, songCount: 20, isLibraryWhole: false, seed: seed))
+        // The random batch, then each 50-album publish of the first sync: one ranking.
+        let filling = HomeFeed.key(data: data, songCount: HomeFeed.enoughSongs, isLibraryWhole: false, seed: seed)
+        #expect(filling == HomeFeed.key(data: data, songCount: 600, isLibraryWhole: false, seed: seed))
+        #expect(filling == HomeFeed.key(data: data, songCount: 9_000, isLibraryWhole: false, seed: seed))
+        // Once more when it ends, then not for library changes.
+        let whole = HomeFeed.key(data: data, songCount: 9_000, isLibraryWhole: true, seed: seed)
+        #expect(whole != filling)
+        #expect(whole == HomeFeed.key(data: data, songCount: 9_020, isLibraryWhole: true, seed: seed))
+    }
+
+    @Test func aPullToRefreshAndANewDayChangeTheSeed() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/London"))
+        let morning = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 8)))
+        let evening = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 1, hour: 23)))
+        let nextDay = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 0, minute: 5)))
+        let today = FeedSeed(day: morning, account: "a", calendar: calendar)
+        #expect(today == FeedSeed(day: evening, account: "a", calendar: calendar))
+        #expect(today != FeedSeed(day: nextDay, account: "a", calendar: calendar))
+        #expect(today != FeedSeed(day: morning, account: "a", refreshes: 1, calendar: calendar))
+        #expect(today != FeedSeed(day: morning, account: "b", calendar: calendar))
+        let data = RecommendationData()
+        #expect(HomeFeed.key(data: data, songCount: 500, isLibraryWhole: true, seed: today)
+            != HomeFeed.key(data: data, songCount: 500, isLibraryWhole: true, seed: FeedSeed(day: morning, account: "a", refreshes: 1, calendar: calendar)))
     }
 }
 

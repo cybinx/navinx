@@ -19,6 +19,12 @@ struct DeviceServices {
     /// The device name field's first value: the model ("iPhone"); iOS no longer gives apps the name.
     var deviceName: String
     var attesting: (any EnrolmentAttesting)?
+    /// What the add-ons said of the knock (C111); nil (tests): never asked for.
+    var knocks: KnockDescriptors? = nil
+    /// Sends the knocks a move's proof and nothing else sends (N79); nil (tests): none sent.
+    var knockSender: (any KnockSending)? = nil
+    /// The knock's DNS record (N79), read only when a main address gives no answer; nil (tests): never read.
+    var knockLookup: (any KnockLookup)? = nil
 
     @MainActor static var live: DeviceServices {
         DeviceServices(
@@ -33,7 +39,10 @@ struct DeviceServices {
             certificates: .shared,
             device: DeviceDescription(model: machineModel, system: "iOS \(UIDevice.current.systemVersion)", app: appVersion),
             deviceName: UIDevice.current.model,
-            attesting: EnrolmentAttest()
+            attesting: EnrolmentAttest(),
+            knocks: .shared,
+            knockSender: UDPKnockSender.shared,
+            knockLookup: DNSKnockLookup()
         )
     }
 

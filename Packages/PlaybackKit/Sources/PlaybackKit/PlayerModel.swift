@@ -232,7 +232,8 @@ public final class PlayerModel {
         queueFile: URL? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
-        self.engine = engine ?? CrossfadeEngine()
+        // Today's `CrossfadeEngine`, unless the own engine's switch is on (N87; off by default).
+        self.engine = engine ?? OwnEngineChoice.makeEngine(defaults: defaults)
         let store = PlayerStore(
             defaults: defaults,
             queueFile: queueFile ?? URL.applicationSupportDirectory.appending(path: "PlayerQueue.json")
@@ -725,7 +726,7 @@ public final class PlayerModel {
         // The app calls this on every network change: an unchanged address keeps what's buffered,
         // and a crossfade's preloaded song.
         if next?.id == queuedNextID, next?.crossfade == queuedCrossfade,
-           next == nil || Self.sameStream(next?.url, queuedNextURL) { return }
+           next == nil || Self.sameStream(next?.source.url, queuedNextURL) { return }
         lineUp(next)
     }
 
@@ -1144,7 +1145,7 @@ public final class PlayerModel {
         isPlaceholder = false
         startCount += 1
         adoptCurrent(at: start, keepsListen: keepsListen)
-        guard let url = streamURL(for: song) else {
+        guard let source = streamSource(for: song) else {
             // Offline, a song that isn't downloaded is skipped (C10).
             if let index = nextPlayableIndex() {
                 playQueue.move(to: index)
@@ -1164,10 +1165,10 @@ public final class PlayerModel {
         hasSoundedSinceLoad = false
         endAudioWait()
         let next = nextPlace()
-        engine.load(url, start: start, next: next?.crossfade == nil ? next?.url : nil)
-        if let next, next.crossfade != nil { engine.setNext(next.url, crossfade: next.crossfade) }
+        engine.load(source, start: start, next: next?.crossfade == nil ? next?.source : nil)
+        if let next, next.crossfade != nil { engine.setNext(next.source, crossfade: next.crossfade) }
         queuedNextID = next?.id
-        queuedNextURL = next?.url
+        queuedNextURL = next?.source.url
         queuedCrossfade = next?.crossfade
         if autoplay {
             activateSession?()
@@ -1262,14 +1263,14 @@ public final class PlayerModel {
 
     /// The song after the current one, if it should be lined up now, and whether it crossfades.
     /// Crossfade lines it up even with gapless off: they're separate settings, as in Flutter.
-    private func nextPlace() -> (id: UUID, url: URL, crossfade: Crossfade?)? {
+    private func nextPlace() -> (id: UUID, source: SongSource, crossfade: Crossfade?)? {
         guard sleepTimerChoice != .whenSongEnds,
               let index = playQueue.indexAfterEnd(repeat: repeatMode),
               let id = playQueue.entryID(at: index),
-              let url = streamURL(for: queue[index]) else { return nil }
+              let source = streamSource(for: queue[index]) else { return nil }
         let crossfade = crossfade(into: index)
         guard crossfade != nil || isGaplessEnabled else { return nil }
-        return (id, url, crossfade)
+        return (id, source, crossfade)
     }
 
     /// The overlap into the song at `index` when the current one ends by itself (D88), or nil for a
@@ -1309,10 +1310,10 @@ public final class PlayerModel {
         lineUp(next)
     }
 
-    private func lineUp(_ next: (id: UUID, url: URL, crossfade: Crossfade?)?) {
-        engine.setNext(next?.url, crossfade: next?.crossfade)
+    private func lineUp(_ next: (id: UUID, source: SongSource, crossfade: Crossfade?)?) {
+        engine.setNext(next?.source, crossfade: next?.crossfade)
         queuedNextID = next?.id
-        queuedNextURL = next?.url
+        queuedNextURL = next?.source.url
         queuedCrossfade = next?.crossfade
     }
 
@@ -1324,13 +1325,22 @@ public final class PlayerModel {
         let candidates = repeatMode == .all ? after + Array(0..<currentIndex) : after
         // Taken once: `queue` copies the whole queue each time it's read.
         let songs = queue
-        return candidates.first { streamURL(for: songs[$0]) != nil }
+        return candidates.first { streamSource(for: songs[$0]) != nil }
     }
 
-    private func streamURL(for song: Song) -> URL? {
-        if let local = localFile?(song) { return local }
+    /// Where `song` plays from: its downloaded file, or its stream with today's quality; and whether its asset
+    /// asks for precise timing (N85, D354; N86, D356).
+    private func streamSource(for song: Song) -> SongSource? {
+        if let local = localFile?(song) {
+            return SongSource(url: local, timing: PreciseTiming.timing(isFile: true))
+        }
         let options = TranscodingSettings(defaults: store.defaults).streamOptions(onMobileData: isOnMobileData())
-        return client?.streamURL(songID: song.id, maxBitRate: options.maxBitRate, format: options.format)
+        guard let url = client?.streamURL(songID: song.id, maxBitRate: options.maxBitRate, format: options.format)
+        else { return nil }
+        let timing = PreciseTiming.timing(
+            isFile: false, suffix: song.suffix, contentType: song.contentType, stream: options
+        )
+        return SongSource(url: url, timing: timing)
     }
 
     private func applyVolume() {

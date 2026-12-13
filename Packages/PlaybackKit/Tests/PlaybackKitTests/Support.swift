@@ -13,6 +13,9 @@ final class FakeEngine: AudioEngine {
     private(set) var loaded: [URL] = []
     private(set) var loadStarts: [TimeInterval] = []
     private(set) var next: URL?
+    /// What each `load` and the song lined up next were given, timing included (N85).
+    private(set) var loadedSources: [SongSource] = []
+    private(set) var nextSource: SongSource?
     private(set) var nextChanges = 0
     private(set) var isPlaying = false
     private(set) var seeks: [TimeInterval] = []
@@ -27,18 +30,21 @@ final class FakeEngine: AudioEngine {
     private(set) var playFades: [TimeInterval] = []
     private(set) var pauseFades: [TimeInterval] = []
 
-    func load(_ url: URL, start: TimeInterval, next: URL?) {
-        loaded.append(url)
+    func load(_ source: SongSource, start: TimeInterval, next: SongSource?) {
+        loaded.append(source.url)
+        loadedSources.append(source)
         loadStarts.append(start)
-        self.next = next
+        self.next = next?.url
+        nextSource = next
         crossfade = nil
         hasItem = true
         isPlaying = false
     }
 
-    func setNext(_ url: URL?, crossfade: Crossfade?) {
-        next = url
-        self.crossfade = url == nil ? nil : crossfade
+    func setNext(_ source: SongSource?, crossfade: Crossfade?) {
+        next = source?.url
+        nextSource = source
+        self.crossfade = source == nil ? nil : crossfade
         nextChanges += 1
     }
 
@@ -54,6 +60,7 @@ final class FakeEngine: AudioEngine {
     func send(_ event: AudioEngineEvent) {
         if event == .advanced {
             next = nil
+            nextSource = nil
             crossfade = nil
         }
         onEvent?(event)
@@ -73,6 +80,7 @@ final class FakeEngine: AudioEngine {
         stops += 1
         hasItem = false
         next = nil
+        nextSource = nil
         crossfade = nil
         isPlaying = false
     }
@@ -94,6 +102,17 @@ final class FakeEngine: AudioEngine {
 
     var loadedSongIDs: [String] { loaded.map(\.songID) }
     var nextSongID: String? { next?.songID }
+}
+
+/// The engine tests hand plain addresses: a song with precise timing, as every song had before N85.
+extension AudioEngine {
+    func load(_ url: URL, start: TimeInterval, next: URL?) {
+        load(SongSource(url: url), start: start, next: next.map { SongSource(url: $0) })
+    }
+
+    func setNext(_ url: URL, crossfade: Crossfade? = nil) {
+        setNext(SongSource(url: url), crossfade: crossfade)
+    }
 }
 
 extension URL {

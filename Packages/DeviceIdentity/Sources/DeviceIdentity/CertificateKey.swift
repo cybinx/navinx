@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Which key a certificate from the server is for (C49): before a certificate is kept, its
@@ -35,6 +36,66 @@ public enum CertificateKey {
             field = next
         }
         return Data(reader.bytes[field.whole])
+    }
+
+    /// Whether `certificate` was signed by `issuer`'s key (ECDSA P-256 with SHA-256, as the add-on's
+    /// device CA signs) and names `issuer`'s subject as its issuer, byte for byte (N79: the proof that a new
+    /// address of a server is the same server, `DeviceMove`). Dates aren't looked at: the server checks those.
+    public static func certificate(_ certificate: Data, isIssuedBy issuer: Data) -> Bool {
+        guard let leaf = fields(of: certificate), let authority = fields(of: issuer),
+              leaf.issuer == authority.subject,
+              leaf.algorithm == ecdsaWithSHA256, leaf.signature.first == 0,
+              let key = try? P256.Signing.PublicKey(derRepresentation: authority.publicKeyInfo),
+              let signature = try? P256.Signing.ECDSASignature(derRepresentation: leaf.signature.dropFirst())
+        else { return false }
+        return key.isValidSignature(signature, for: leaf.signed)
+    }
+
+    /// `SEQUENCE { OID ecdsa-with-SHA256 }`, the signature algorithm the device CA uses.
+    static let ecdsaWithSHA256 = Data([0x30, 0x0A, 0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02])
+
+    struct Fields {
+        /// The TBSCertificate, whole: what the signature is over.
+        let signed: Data
+        let issuer: Data
+        let subject: Data
+        let publicKeyInfo: Data
+        /// The outer signatureAlgorithm, whole.
+        let algorithm: Data
+        /// The signatureValue's contents (its unused-bits byte first).
+        let signature: Data
+    }
+
+    /// A certificate's parts, or nil when it isn't one well-formed DER X.509 certificate of at most `maxSize`.
+    static func fields(of certificate: Data) -> Fields? {
+        guard certificate.count <= maxSize else { return nil }
+        let reader = StrictDER(bytes: [UInt8](certificate))
+        let all = reader.bytes.count
+        guard let outer = reader.element(at: 0, end: all), outer.tag == 0x30, outer.end == all,
+              let tbs = reader.element(at: outer.content.lowerBound, end: outer.content.upperBound), tbs.tag == 0x30,
+              let algorithm = reader.element(at: tbs.end, end: outer.content.upperBound), algorithm.tag == 0x30,
+              let signature = reader.element(at: algorithm.end, end: outer.content.upperBound), signature.tag == 0x03,
+              signature.end == outer.content.upperBound else { return nil }
+        let end = tbs.content.upperBound
+        guard var field = reader.element(at: tbs.content.lowerBound, end: end) else { return nil }
+        if field.tag == 0xA0 {
+            guard let next = reader.element(at: field.end, end: end) else { return nil }
+            field = next
+        }
+        guard field.tag == 0x02 else { return nil }
+        // signature, issuer, validity, subject, subjectPublicKeyInfo.
+        var five: [StrictDER.Element] = []
+        for _ in 0..<5 {
+            guard let next = reader.element(at: field.end, end: end), next.tag == 0x30 else { return nil }
+            five.append(next)
+            field = next
+        }
+        let bytes = reader.bytes
+        return Fields(
+            signed: Data(bytes[tbs.whole]), issuer: Data(bytes[five[1].whole]), subject: Data(bytes[five[3].whole]),
+            publicKeyInfo: Data(bytes[five[4].whole]), algorithm: Data(bytes[algorithm.whole]),
+            signature: Data(bytes[signature.content])
+        )
     }
 
     /// Whether `certificate` is for `key`.

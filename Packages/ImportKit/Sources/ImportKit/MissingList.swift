@@ -61,7 +61,7 @@ public struct MissingEntry: Sendable, Hashable, Codable, Identifiable {
         self.init(title: song.title, artist: song.artist, album: song.album, duration: song.duration, position: position, foundID: foundID)
     }
 
-    var asSong: ImportedSong { ImportedSong(title: title, artist: artist, album: album, duration: duration) }
+    public var asSong: ImportedSong { ImportedSong(title: title, artist: artist, album: album, duration: duration) }
     var asAlbum: ImportedAlbum { ImportedAlbum(title: title, artist: artist) }
     var asArtist: ImportedArtist { ImportedArtist(name: title) }
 }

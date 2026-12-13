@@ -387,9 +387,10 @@ import Testing
 
 @Suite struct PlaylistAndLyricsTests {
     @Test func playlists() async throws {
+        // Every playlist the server lists, other users' private ones included (an admin's list, D297).
         let (client, _) = try makeClient(["getPlaylists": .fixture("Handwritten/getPlaylists")])
         let playlists = try await client.playlists()
-        #expect(playlists.map(\.name) == ["Late night", "Gym"])
+        #expect(playlists.map(\.name) == ["Late night", "Gym", "Someone's import", "Shared mix"])
         let first = playlists[0]
         #expect(first.comment == "slow ones" && first.owner == "api" && first.isPublic == false)
         #expect(first.songCount == 2 && first.formattedDuration == "1 h 5 min")

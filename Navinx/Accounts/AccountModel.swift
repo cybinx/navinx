@@ -332,7 +332,13 @@ final class AccountModel {
         // come along (C49). Until the edit is saved nothing at the new address can use or remove it (no
         // hello is sent there, and the certificate is presented only where it was issued); once the edit
         // is saved it goes. A cancelled or failed edit leaves it.
-        let movesDevice = holdsDevice(profile.id, elsewhereThan: Self.deviceOrigin(profile))
+        var movesDevice = holdsDevice(profile.id, elsewhereThan: Self.deviceOrigin(profile))
+        // N79 (D304): unless the new address proves to be the same server (it issues a new certificate for
+        // this key, signed by the same device CA), and then the approval follows it, knock, HTTP/3 and all.
+        if movesDevice, await moveDevice(profile, password: password) {
+            guard ticket == generation else { return .superseded }
+            movesDevice = false
+        }
         // Edit Server to another username at the same address (the audit after C55, A5): the approval held
         // may be for the old account only, so the new one's `hello` would remove it, and a cancelled edit
         // would lose it. As after a move, `hello` is asked only once the edit is saved, and a failed check
@@ -404,11 +410,21 @@ final class AccountModel {
             // No answer from a server that lets in only approved devices: its screens, then this sign-in
             // again, presenting the new certificate (C45).
             if !movesDevice, !renamesAccount, !((error as? SubsonicError)?.isAuthenticationFailure ?? false) {
-                let hello = await deviceHello(profile, password: password, over: check)
+                var hello = await deviceHello(profile, password: password, over: check)
                 guard ticket == generation else { return .superseded }
+                // N79: no answer at all from an address whose DNS says it takes knocks, for a phone with no
+                // key there: the code step at once; the invite's knock opens the way for `hello` and the request.
+                var helloPending = false
+                if hello == nil, await knocksFirst(profile) {
+                    guard ticket == generation else { return .superseded }
+                    hello = EnrollHello(devices: .required, approved: false, invited: true)
+                    helloPending = true
+                }
                 if let hello {
                     let found = profile
-                    showApproval(for: found, password: password, hello: hello, signedIn: signedIn, over: check) { [weak self] in
+                    showApproval(
+                        for: found, password: password, hello: hello, signedIn: signedIn, over: check, helloPending: helloPending
+                    ) { [weak self] in
                         await self?.login(
                             serverURL: serverURL, homeNetworkURL: homeNetworkURL, username: username, password: password,
                             sendsPlainPassword: sendsPlainPassword, profileName: profileName, replacing: found
@@ -821,14 +837,21 @@ final class AccountModel {
     /// certificate only, none until it's stored.
     private func showApproval(
         for profile: ServerProfile, password: String, hello: EnrollHello, signedIn: Bool,
-        over check: LoginSessions? = nil, then: @escaping () async -> Void
+        over check: LoginSessions? = nil, helloPending: Bool = false, then: @escaping () async -> Void
     ) {
         guard let devices, let origin = Self.deviceOrigin(profile),
               let api = enrolAPI(profile, password: password, over: check) else { return }
+        // The invite's knock before each application, where the address takes knocks (N79); nothing elsewhere.
+        var inviteKnock: (@Sendable (String, String) async -> Void)?
+        if let certificates = devices.certificates {
+            inviteKnock = { @Sendable code, username in
+                await certificates.knockWithInvite(at: origin, code: code, username: username)
+            }
+        }
         let flow = DeviceEnrolment(
             profile: profile.id, origin: origin, username: profile.username, hello: hello, api: api, keys: devices.keys,
             records: devices.records, certificates: devices.certificates, device: devices.device,
-            deviceName: devices.deviceName, attesting: devices.attesting
+            deviceName: devices.deviceName, attesting: devices.attesting, inviteKnock: inviteKnock, helloPending: helloPending
         )
         flow.onFiled = { [weak self] in
             // Kept as a saved login, so the request is found again after the app closes.
@@ -904,8 +927,58 @@ final class AccountModel {
         return true
     }
 
-    /// A certificate past its `renewAfter` is renewed in the background, over the approved connection.
+    /// The knock (C111): an approved phone asks `hello` in the background once a day when no answer of the
+    /// add-on's has said whether the server takes knocks (`hello`, `status` and `renew` say it), so a phone
+    /// updated from an earlier build learns it at its first launch. Only for a profile holding a
+    /// certificate at its main address: every other server is never asked anything new.
+    private func learnKnockIfDue(_ profile: ServerProfile, password: String) {
+        guard let devices, let knocks = devices.knocks, let origin = Self.deviceOrigin(profile),
+              knocks.isDue(origin), devices.keys.hasCertificate(for: profile.id),
+              devices.records.record(for: profile.id).belongs(to: origin),
+              let api = enrolAPI(profile, password: password) else { return }
+        Task { _ = await api.hello() }
+    }
+
+    /// N79 (D304): Edit Server moved a profile holding a certificate to another address. The enrolment
+    /// follows only when the new address proves to be the same server (`DeviceMove`); false leaves it.
+    private func moveDevice(_ profile: ServerProfile, password: String) async -> Bool {
+        guard let devices, let knocks = devices.knocks, let origin = Self.deviceOrigin(profile),
+              let api = enrolAPI(profile, password: password) else { return false }
+        return await DeviceMove.attempt(
+            profile: profile.id, to: origin, api: api, keys: devices.keys, records: devices.records, knocks: knocks,
+            sender: devices.knockSender, lookup: devices.knockLookup, certificates: devices.certificates
+        )
+    }
+
+    /// N79: whether a sign-in that got no answer at all should open on the code step: the phone holds no key,
+    /// request or certificate for this login, no add-on has answered at that address, and its DNS record
+    /// says it takes knocks (kept, so the requests there go over HTTP/3).
+    private func knocksFirst(_ profile: ServerProfile) async -> Bool {
+        guard let devices, let knocks = devices.knocks, let lookup = devices.knockLookup,
+              let origin = Self.deviceOrigin(profile), !holdsDevice(profile.id) else { return false }
+        if let entry = knocks.entry(for: origin) {
+            return entry.checked == 0 && entry.descriptor != nil // from DNS earlier; an add-on's answer: no
+        }
+        guard let descriptor = await lookup.descriptor(for: origin.host) else { return false }
+        knocks.learn(fromDNS: descriptor, origin: origin)
+        return true
+    }
+
+    /// N79: the saved server gave no answer at all while this phone holds a certificate there: its DNS record
+    /// is read, and true when it gave a knock this phone didn't have (a first one, or a new key or port), so
+    /// the connection is tried once more with it.
+    private func learnKnockFromDNS(_ profile: ServerProfile) async -> Bool {
+        guard let devices, let knocks = devices.knocks, let lookup = devices.knockLookup,
+              let origin = Self.deviceOrigin(profile), devices.keys.hasCertificate(for: profile.id),
+              devices.records.record(for: profile.id).belongs(to: origin),
+              let descriptor = await lookup.descriptor(for: origin.host) else { return false }
+        return knocks.learn(fromDNS: descriptor, origin: origin)
+    }
+
+    /// A certificate past its `renewAfter` is renewed in the background, over the approved connection; the
+    /// knock's descriptor is asked for when due (`learnKnockIfDue`).
     private func renewCertificateIfDue(_ profile: ServerProfile, password: String) {
+        learnKnockIfDue(profile, password: password)
         guard let devices, let origin = Self.deviceOrigin(profile), devices.keys.hasCertificate(for: profile.id),
               devices.records.record(for: profile.id).belongs(to: origin),
               DeviceRenewal.isDue(devices.records.record(for: profile.id), now: Date()),
@@ -1080,6 +1153,10 @@ final class AccountModel {
             // Offline mode chosen while this waited ("Open in offline mode" on the connecting screen) stays
             // (Flutter dropped back to the unreachable screen).
             if state == .offlineMode { return }
+            if await learnKnockFromDNS(profile), ticket == generation, active?.id == profile.id, state != .offlineMode {
+                await connectAndVerify(profile, password: password, ticket: ticket) // once: the same record says nothing new
+                return
+            }
             if await deviceCheckAfterNoAnswer(profile, password: password, ticket: ticket) { return }
             self.client = nil
             hasAnythingOffline = hasDownloads(profile.id.uuidString)

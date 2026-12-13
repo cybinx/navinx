@@ -13,12 +13,12 @@ enum Palette {
     static let fieldFill = Color(light: 0xF3F4F6, dark: 0x222222)
     /// Hairline borders: black 6 % / white 10 %.
     static let hairline = Color(light: .black.withAlphaComponent(0.06), dark: .white.withAlphaComponent(0.10))
-    /// The Red accent's colour, as a fixed red (errors, badges, the recap); not the default accent
-    /// since C54 (D193).
+    /// The Red accent's colour, as a fixed red (errors, badges, the recap), whatever accent is chosen
+    /// (red is also the default accent since N84, D331).
     static let accentRed = Color(hex: 0xFA243C)
-    /// The accent colour chosen in Settings → Display (purple unless changed, D193). Read inside a
+    /// The accent colour chosen in Settings → Display (red unless changed, D331). Read inside a
     /// view's body, it redraws the view when the choice changes. Use it, not `Color.accentColor`,
-    /// which stays the asset's default purple.
+    /// which stays the asset's default red.
     static var accent: Color { AppearanceModel.shared.accent.color }
     static let green = Color(hex: 0x34C759)
     static let orange = Color(hex: 0xFF9500)

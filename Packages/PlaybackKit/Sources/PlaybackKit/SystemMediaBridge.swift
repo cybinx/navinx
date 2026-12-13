@@ -38,8 +38,17 @@ public final class SystemMediaBridge {
 
     /// Plays with the silent switch on, and in the background. Flutter: `AudioSessionConfiguration.music`.
     private static func setUpSession() {
+        // N87: with the own engine's switch on, the long-form policy its renderer needs for buffered AirPlay 2
+        // and CarPlay (no category options go with it; the lock screen's info and buttons it asks for are
+        // published below as always). Off, or where the system refuses it, the session is set up as before.
+        if usesLongForm, (try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .default, policy: .longFormAudio, options: []
+        )) != nil { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
     }
+
+    /// Read once, as the player's engine is (`OwnEngineChoice`): a change takes effect at the next launch.
+    private static let usesLongForm = OwnEngineChoice.isOn()
 
     // MARK: What's showing
 

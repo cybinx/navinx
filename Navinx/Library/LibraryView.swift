@@ -1,3 +1,4 @@
+import Combine
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -13,6 +14,8 @@ struct LibraryView: View {
     @Environment(DownloadModel.self) private var downloads
     /// Settings opens over the tabs (C78).
     @Environment(\.openOverTabs) private var openOverTabs
+    /// The server's section for missing songs, when it offers one to this account (C117).
+    @Environment(\.serverMissing) private var serverMissing
 
     /// Kept by `MainTabView`, so now playing can open an artist's page here.
     @Binding var path: [LibraryRoute]
@@ -21,6 +24,9 @@ struct LibraryView: View {
     /// The rows, built off the main actor once per change of `inputs` (as `SongCollectionView` does);
     /// nil until the first build.
     @State private var items: [LibraryEntry]?
+    /// The account's Missing Music list, for the bar under the title (C117, D298), and the bar's own setting.
+    @State private var missing = MissingMusicModel()
+    @State private var hidesMissingBar = false
 
     /// What a change builds the rows again for.
     private struct Inputs: Equatable {
@@ -35,9 +41,13 @@ struct LibraryView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
+                missingBar
                 sortRow
                 content
             }
+            // The list and the bar's setting, read again each time the Library's page shows (a playlist's
+            // Check Again, Forget or a pick changes the list).
+            .onAppear(perform: loadMissing)
             // A separate task: a cancelled pull (the list changing under it) must not stop the load.
             .refreshable { await Task { await library.refresh() }.value }
             .keepsBottomRoom()
@@ -60,12 +70,49 @@ struct LibraryView: View {
         .environment(\.openLibraryRoute) { path.append($0) }
         // The library's sync, which Spotlight, Siri, the widgets and offline mode read.
         .task { await library.loadLibraryIfNeeded() }
+        .onChange(of: account.active?.accountKey.mark) { loadMissing() }
+        // Check Again by itself (N84) or another page changed the list: the bar's count follows.
+        .onReceive(NotificationCenter.default.publisher(for: MissingMusicModel.changed)) { notice in
+            if MissingMusicModel.isFor(notice, account: missing.account) { missing.reload() }
+        }
+        // Settings' switch brings the bar back while the Library stays under it (C78).
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification).receive(on: DispatchQueue.main)) { _ in
+            let hidden = MissingBarSetting.isHidden(profile: account.active?.id.uuidString)
+            if hidden != hidesMissingBar { hidesMissingBar = hidden }
+        }
         .task(id: inputs) {
             let inputs = inputs
             let built = await LibraryEntries.buildInBackground(sort: inputs.sort, source: inputs.source)
             // Another change came while this one was working: that one's answer is the one to show.
             if !Task.isCancelled { items = built }
         }
+    }
+
+    // MARK: The missing songs' bar
+
+    /// Under the title while songs from an import are missing (C117, D298): to the server's section where
+    /// it offers one, else to the phone's own Missing Music page.
+    @ViewBuilder
+    private var missingBar: some View {
+        if !hidesMissingBar, let text = MissingBarSetting.text(missing.list) {
+            MissingSongsBar(text: text) {
+                if let serverMissing {
+                    serverMissing.open(nil)
+                } else {
+                    path.append(.missingMusic)
+                }
+            } hide: {
+                withAnimation { hidesMissingBar = true }
+                MissingBarSetting.setHidden(true, profile: account.active?.id.uuidString)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+        }
+    }
+
+    private func loadMissing() {
+        missing.load(account: account.active?.accountKey.mark)
+        hidesMissingBar = MissingBarSetting.isHidden(profile: account.active?.id.uuidString)
     }
 
     // MARK: The sort row

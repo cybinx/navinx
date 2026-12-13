@@ -13,6 +13,9 @@ nonisolated final class ArtworkCache: @unchecked Sendable {
     private let memory = NSCache<NSString, UIImage>()
     private let urlCache: URLCache
     private let sessions: RenewableSession
+    /// For the signed-in profile's main address when it holds a device certificate there: TLS 1.3 at least
+    /// (D288). `sessions` (TLS 1.2 at least) takes every other address, other hosts' pictures included.
+    private let deviceSessions: RenewableSession
     private let lock = NSLock()
     /// Each server's cover address without the login, by profile, so offline the keys can be formed.
     private var addresses: [String: String]
@@ -26,17 +29,21 @@ nonisolated final class ArtworkCache: @unchecked Sendable {
         urlCache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 1024 * 1024 * 1024, directory: directory)
         // A server that asks for the device's certificate gets it (C45), and a new session whenever that
         // certificate changes, so no connection opened before goes on with the old one (or none).
-        sessions = RenewableSession {
-            let configuration = URLSessionConfiguration.default
-            // Kept by hand (`image`): only what decodes, and under a key without the login.
-            configuration.urlCache = nil
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            // Pictures can come from other hosts than the server: none of them keeps a cookie here.
-            configuration.httpCookieStorage = nil
-            configuration.httpShouldSetCookies = false
-            return URLSession(configuration: configuration, delegate: DeviceChallengeAnswer.shared, delegateQueue: nil)
-        }
+        sessions = RenewableSession { Self.makeSession(floor: .TLSv12) }
+        deviceSessions = RenewableSession { Self.makeSession(floor: DeviceCertificates.shared.tlsFloor()) }
         addresses = UserDefaults.standard.dictionary(forKey: Self.addressesKey) as? [String: String] ?? [:]
+    }
+
+    private static func makeSession(floor: tls_protocol_version_t) -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        // Kept by hand (`image`): only what decodes, and under a key without the login.
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Pictures can come from other hosts than the server: none of them keeps a cookie here.
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.tlsMinimumSupportedProtocolVersion = floor
+        return URLSession(configuration: configuration, delegate: DeviceChallengeAnswer.shared, delegateQueue: nil)
     }
 
     func cached(url: URL, maxPixel: Int) -> UIImage? {
@@ -80,7 +87,13 @@ nonisolated final class ArtworkCache: @unchecked Sendable {
     /// A picture's body with an HTTP 200, read up to `maxPictureBytes`: a longer one, stated or as it
     /// comes, is a failed load.
     private func download(_ url: URL) async -> (Data, HTTPURLResponse)? {
-        guard let (bytes, response) = try? await sessions.session.bytes(from: url) else { return nil }
+        let certificates = DeviceCertificates.shared
+        let session = certificates.isDeviceServer(url) ? deviceSessions.session : sessions.session
+        var request = URLRequest(url: url)
+        if certificates.prepare(&request) { // HTTP/3 first at a device-certificate server (C110)
+            await certificates.knock(before: url, on: session) // the session's first HTTP/3 connection (C111)
+        }
+        guard let (bytes, response) = try? await session.bytes(for: request) else { return nil }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.expectedContentLength <= Int64(Self.maxPictureBytes) else {
             bytes.task.cancel()

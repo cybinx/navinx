@@ -9,13 +9,16 @@ struct HubCard<Content: View>: View {
     var glass = true
     @ViewBuilder var content: Content
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.hubInSettings) private var inSettings
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22)
         let card = content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-        if glass {
+        if inSettings {
+            card.background(Palette.surface, in: RoundedRectangle(cornerRadius: 12)) // Settings' own card (C112)
+        } else if glass {
             card.appGlass(in: shape)
         } else {
             card.background(Palette.card.opacity(colorScheme == .dark ? 0.55 : 0.62), in: shape)

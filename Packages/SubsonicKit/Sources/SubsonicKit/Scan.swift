@@ -4,16 +4,27 @@ import Foundation
 public struct ScanStatus: Sendable, Hashable, Decodable {
     public var isScanning: Bool
     public var count: Int
+    /// When the last scan ended, as the server writes it (OpenSubsonic's `lastScan`; Navidrome sends it,
+    /// other servers may not).
+    public var lastScan: String?
 
-    public init(isScanning: Bool, count: Int = 0) {
+    public init(isScanning: Bool, count: Int = 0, lastScan: String? = nil) {
         self.isScanning = isScanning
         self.count = count
+        self.lastScan = lastScan
     }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.lenient()
         isScanning = c.bool("scanning") ?? false
         count = c.int("count") ?? 0
+        lastScan = c.string("lastScan")
+    }
+
+    /// What says the server's library changed (N84): the last scan's time and the songs counted. Nil
+    /// while a scan runs (it isn't settled yet).
+    public var libraryStamp: String? {
+        isScanning ? nil : "\(lastScan ?? "")|\(count)"
     }
 }
 

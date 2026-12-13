@@ -351,7 +351,7 @@ final class CarContentModel: CarContent {
 
     private func homeInput(_ mode: Mode) async -> CarHomeInput {
         let library = await library(mode)
-        var input = CarHomeInput(library: library, feed: await homeFeed(library.feedSongs))
+        var input = CarHomeInput(library: library, feed: await homeFeed(library.feedSongs, isLibraryWhole: !library.songs.isEmpty))
         input.showsPinned = defaults.bool(forKey: PinnedPlaylistsModel.showOnHomeKey)
         guard input.showsPinned else { return input }
         let current = PinnedPlaylistsModel(defaults: defaults)
@@ -364,14 +364,16 @@ final class CarContentModel: CarContent {
         return input
     }
 
-    /// Ranked off the main thread, and kept until the key changes, as Home's.
-    private func homeFeed(_ songs: [Song]) async -> HomeFeed {
+    /// Ranked off the main thread, and kept until the key changes, as Home's: with today's seed and no
+    /// pulls to refresh, so the car shows the rows Home showed before any pull (N78, D302).
+    private func homeFeed(_ songs: [Song], isLibraryWhole: Bool) async -> HomeFeed {
         let data = recommendations.data
-        let key = HomeFeed.key(data: data, songs: songs)
+        let seed = FeedSeed(day: .now, account: account.active?.accountKey.mark ?? "")
+        let key = HomeFeed.key(data: data, songCount: songs.count, isLibraryWhole: isLibraryWhole, seed: seed)
         if let feed, feed.key == key { return feed.feed }
         let hour = Calendar.current.component(.hour, from: .now)
         let ranked = await Task.detached(priority: .userInitiated) {
-            HomeFeed.make(data: data, songs: songs, hour: hour)
+            HomeFeed.make(data: data, songs: songs, hour: hour, seed: seed)
         }.value
         feed = (key, ranked)
         return ranked

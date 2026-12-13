@@ -12,6 +12,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "HubKit", dependencies: ["DeviceIdentity"]),
-        .testTarget(name: "HubKitTests", dependencies: ["HubKit"], resources: [.copy("Fixtures")]),
+        .testTarget(name: "HubKitTests", dependencies: ["HubKit", "DeviceIdentity"], resources: [.copy("Fixtures")]),
     ]
 )

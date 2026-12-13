@@ -6,13 +6,16 @@ import Testing
 /// The real `AVQueuePlayer`, on short tones written to disk, so no server is needed.
 @MainActor
 @Suite(.serialized) struct QueuePlayerEngineTests {
-    /// Writes `seconds` of a tone as a PCM file.
-    private func tone(seconds: Double, name: String = UUID().uuidString) throws -> URL {
+    /// Writes `seconds` of a tone as a PCM file, or as FLAC (N86).
+    private func tone(seconds: Double, name: String = UUID().uuidString, flac: Bool = false) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appending(path: "EngineTests", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appending(path: "\(name).caf")
+        let url = directory.appending(path: "\(name).\(flac ? "flac" : "caf")")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1))
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let settings: [String: Any] = flac
+            ? [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1]
+            : format.settings
+        let file = try AVAudioFile(forWriting: url, settings: settings)
         let frames = AVAudioFrameCount(seconds * format.sampleRate)
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
         buffer.frameLength = frames
@@ -165,6 +168,50 @@ import Testing
         engine.stop()
     }
 
+    /// N86 (D356): a seek on a song that plays as its bytes arrive from its top (a streamed FLAC; a FLAC tone stands in)
+    /// swaps in a precise item for the same song, landing where asked, the song lined up next kept, no song's end told.
+    @Test func aSeekOnASongPlayingFromItsTopSwapsInAPreciseItem() async throws {
+        let (engine, log) = makeEngine()
+        let song = SongSource(url: try tone(seconds: 10, flac: true), timing: .progressiveFromStart)
+        engine.load(song, start: 0, next: SongSource(url: try tone(seconds: 3, flac: true), timing: .progressiveFromStart))
+        #expect(engine.isCurrentPrecise == false)
+        engine.play()
+        #expect(await eventually(.seconds(5)) { log.contains(.playing(true)) })
+        #expect(engine.hasNextItem)
+        engine.seek(to: 6)
+        let swapped = log.events.count
+        #expect(engine.isCurrentPrecise == true)
+        #expect(engine.hasNextItem)
+        #expect(await eventually(.seconds(5)) { log.positions.contains { $0 >= 6 } })
+        // Nothing from before the target once swapped, and it plays on.
+        let after = log.events[swapped...].compactMap { if case .position(let s) = $0 { s } else { nil } }
+        #expect(after.allSatisfy { $0 >= 6 })
+        // Once precise, a seek is an ordinary one; the song lined up next joins once, from its own top.
+        engine.seek(to: 8.5)
+        #expect(engine.isCurrentPrecise == true)
+        #expect(await eventually(.seconds(6)) { log.contains(.advanced) })
+        #expect(log.count(.advanced) == 1)
+        #expect(!log.contains(.ended))
+        #expect(engine.isCurrentPrecise == false)
+        engine.stop()
+    }
+
+    /// A start anywhere but the top takes a precise item at once; a paused song swapped by a seek stays paused.
+    @Test func aStartInsideOrAPausedSeekTakesAPreciseItem() async throws {
+        let (engine, log) = makeEngine()
+        let song = SongSource(url: try tone(seconds: 10, flac: true), timing: .progressiveFromStart)
+        engine.load(song, start: 4, next: nil)
+        #expect(engine.isCurrentPrecise == true)
+        engine.load(song, start: 0, next: nil)
+        #expect(engine.isCurrentPrecise == false)
+        engine.seek(to: 5)
+        #expect(engine.isCurrentPrecise == true)
+        #expect(await eventually(.seconds(5)) { log.positions.contains { $0 >= 5 } })
+        #expect(!log.contains(.playing(true)))
+        #expect(engine.playerRate == 0)
+        engine.stop()
+    }
+
     @Test func stopUnloadsAndSaysNothingAboutEnding() async throws {
         let (engine, log) = makeEngine()
         engine.load(try tone(seconds: 10), start: 0, next: try tone(seconds: 10))
@@ -201,6 +248,22 @@ import Testing
             log.events.contains { if case .failed = $0 { true } else { false } }
         }
         #expect(failed)
+    }
+
+    /// N80 (D306): a song that fails for the network's sake stays the current one. The player dropping it and
+    /// emptying its queue isn't the song's end, so the next song doesn't start in its place (C68 reloads it).
+    @Test func aNetworkFailureIsNotTheSongsEnd() async throws {
+        let (engine, log) = makeEngine()
+        let unreachable = try #require(URL(string: "http://127.0.0.1:9/song.mp3"))
+        engine.load(unreachable, start: 0, next: try tone(seconds: 1))
+        engine.play()
+        let failed = await eventually(.seconds(10)) {
+            log.events.contains { if case .failed(_, isNetwork: true) = $0 { true } else { false } }
+        }
+        #expect(failed)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!log.contains(.ended) && !log.contains(.advanced))
+        #expect(!engine.hasItem)
     }
 
     @Test func volumeIsThePlayers() throws {

@@ -1,7 +1,8 @@
 import CryptoKit
 import Foundation
-import Observation
 import HubKit
+import ImportKit
+import Observation
 import SubsonicKit
 
 /// How the hub can be reached right now.
@@ -195,6 +196,42 @@ final class HubModel {
         }
     }
 
+    /// What opening one screen as the root found (`open(screen:)`).
+    enum Opened: Equatable {
+        case shown
+        /// The server refused it (no add-on, no rights, not offered): nothing is shown.
+        case absent
+        /// No answer, a server error or a rate limit: what was shown stays.
+        case unreachable
+    }
+
+    /// Settings' Admin tab (C112): one screen the server serves by its id (`GET /panel/s/<id>`) as this
+    /// model's root, outside the server's tab, with its own sheets; no tab and no probe. A refusal clears it.
+    @discardableResult
+    func open(screen id: String) async -> Opened {
+        guard case .ready(let api) = connect() else { return .unreachable }
+        let asked = root.map { (page: $0, posts: $0.posts) }
+        do {
+            let screen = try await api.screen(id)
+            guard !Task.isCancelled else { return .unreachable }
+            if let root, root.screen.id == screen.id {
+                // An action's reply that came meanwhile is newer than this answer.
+                guard !root.isSending, let asked, asked.page === root, asked.posts == root.posts else { return .shown }
+                root.apply(screen)
+            } else {
+                root = HubPage(screen: screen)
+            }
+            return .shown
+        } catch .refused(let status) where status == 429 || (500...599).contains(status) {
+            return .unreachable
+        } catch .unreachable {
+            return .unreachable
+        } catch {
+            clear()
+            return .absent
+        }
+    }
+
     /// No tab, no section, nothing kept.
     func clear() {
         root = nil
@@ -203,6 +240,80 @@ final class HubModel {
         search = nil
         pushed = [:]
         path = []
+        offersMissing = false
+        sharedMissing = nil
+    }
+
+    // MARK: Missing Music on the server (C116, C117, D298)
+
+    /// The server's screen that takes the phone's Missing Music list, and its actions.
+    static let missingScreen = "missing"
+    private static let missingShare = HubAction(id: "share")
+    private static let missingArtist = HubAction(id: "artist")
+
+    /// The server's tab has a section for the phone's Missing Music (it answered `missingScreen` for this
+    /// account): the app's ways into it (a grey row's long press, the Library's bar) show only then.
+    private(set) var offersMissing = false
+    /// The account's Missing Music list, to give the server (set with `connect`).
+    @ObservationIgnored var missingList: () -> MissingList = { MissingList() }
+    /// What the server was last given in this run (a digest of its parts): the same list isn't sent again.
+    @ObservationIgnored private var sharedMissing: Data?
+    @ObservationIgnored private var isSharingMissing = false
+
+    /// After a probe: whether the server offers the section (asked until it does; the tab's own refusal
+    /// clears it), and, when it does, the list given to it if it changed. The tab's root is asked again
+    /// after a new list, so its count follows.
+    func checkMissing() async {
+        guard root != nil, case .ready(let api) = connect() else { return }
+        if !offersMissing {
+            // A refusal (not offered) or no answer: nothing changes; the next probe asks again.
+            guard (try? await api.screen(Self.missingScreen)) != nil, !Task.isCancelled, root != nil else { return }
+            offersMissing = true
+        }
+        if await shareMissing(api), let root { await refresh(root) }
+    }
+
+    /// The list, in parts (`MissingShare`: each imported playlist's missing songs as playlist name, title,
+    /// artist, album and length only), through the section's own action. Says whether a new list went.
+    private func shareMissing(_ api: any HubAPI) async -> Bool {
+        guard offersMissing, !isSharingMissing else { return false }
+        let requests = MissingShare.requests(of: missingList())
+        let digest = Data(SHA256.hash(data: Data(requests.compactMap { $0["items"] }.joined(separator: "\n").utf8)))
+        guard digest != sharedMissing else { return false }
+        isSharingMissing = true
+        defer { isSharingMissing = false }
+        for values in requests {
+            let request = HubRequest(screen: Self.missingScreen, action: Self.missingShare.id, values: values)
+            guard !Task.isCancelled, (try? await api.send(request)) != nil else { return false }
+        }
+        sharedMissing = digest
+        return true
+    }
+
+    /// Opens the section in the server's tab: its first page, and with `artist` (a missing song's, as the
+    /// source credits it) that artist's page over it when the server has one. The list goes first if it
+    /// changed. Says whether anything opened.
+    @discardableResult
+    func openMissing(artist: String?) async -> Bool {
+        guard offersMissing, root != nil, case .ready(let api) = connect() else { return false }
+        _ = await shareMissing(api)
+        guard let screen = try? await api.screen(Self.missingScreen), !Task.isCancelled else {
+            if !Task.isCancelled { onToast(Self.loadFailedMessage) }
+            return false
+        }
+        let first = HubPage(screen: screen)
+        var pages = [first]
+        if let artist {
+            let request = HubRequest(screen: screen.id, action: Self.missingArtist.id, values: ["name": artist])
+            if let reply = try? await api.send(request), reply.present == .push, let shown = reply.screen {
+                pages.append(HubPage(screen: shown))
+            }
+        }
+        guard !Task.isCancelled, root != nil else { return false }
+        for page in pages { pushed[page.id] = page }
+        path = pages.map { .screen($0.id) }
+        pathChanged()
+        return true
     }
 
     // MARK: Actions
@@ -331,6 +442,8 @@ final class HubModel {
     /// Pull to refresh on the tab's root.
     func reload() async {
         guard let root, !root.isSending else { return }
+        // The Missing Music list first, if it changed: the root's count follows it (C117).
+        if case .ready(let api) = connect() { _ = await shareMissing(api) }
         let posts = root.posts
         // A post that is on its way, or started meanwhile, has its own answer coming: not a failed load.
         if await !refresh(root), !Task.isCancelled, !root.isSending, root.posts == posts {

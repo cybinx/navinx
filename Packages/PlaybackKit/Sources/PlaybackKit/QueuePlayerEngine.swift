@@ -15,9 +15,12 @@ public final class QueuePlayerEngine: AudioEngine {
     private var next: Tracked?
     /// The song lined up next, not yet handed to the player: it waits for the current song to be fetched
     /// (C105, D284; `NextLineUp`).
-    private var pendingNext: URL?
+    private var pendingNext: SongSource?
     /// A streamed song whose data ran out while the player says it's playing (C105, D284).
     private var starvation = StreamStarvation()
+    /// The current item, once it failed for the network's sake (N80, D306): the player moving past it isn't the
+    /// song ending (C68 loads it again where it stopped).
+    private weak var networkFailure: AVPlayerItem?
     private let wallClock = ContinuousClock()
     private lazy var wallStart = wallClock.now
     private var observers: [NSKeyValueObservation] = []
@@ -39,6 +42,10 @@ public final class QueuePlayerEngine: AudioEngine {
     /// An item with its observers, which end with it.
     private struct Tracked {
         let item: AVPlayerItem
+        /// The song it plays, and whether its asset asked for precise timing: a seek on an item without it may
+        /// need a new item with it (N86, D356).
+        let source: SongSource
+        let isPrecise: Bool
         let observers: [NSKeyValueObservation]
         let failureObserver: any NSObjectProtocol
         let stallObserver: any NSObjectProtocol
@@ -96,6 +103,8 @@ public final class QueuePlayerEngine: AudioEngine {
     var nextPitchAlgorithm: AVAudioTimePitchAlgorithm? { next?.item.audioTimePitchAlgorithm }
     /// Whether the song lined up next has been handed to the player yet (tests).
     var hasNextItem: Bool { next != nil }
+    /// Whether the current item asked for precise timing (tests, N86).
+    var isCurrentPrecise: Bool? { current?.isPrecise }
     var isNextPending: Bool { pendingNext != nil }
     /// Where the player is and whether it's making sound: for the live crossfade test.
     var currentSeconds: TimeInterval { player.currentTime().seconds }
@@ -114,13 +123,14 @@ public final class QueuePlayerEngine: AudioEngine {
 
     // MARK: Commands
 
-    public func load(_ url: URL, start: TimeInterval, next nextURL: URL?) {
+    public func load(_ source: SongSource, start: TimeInterval, next nextSource: SongSource?) {
         release(next)
         release(current)
         next = nil
         current = nil
         pendingNext = nil
         starvation.reset()
+        networkFailure = nil
         lastReported = nil
         wantsPlay = false
         isSeeking = false
@@ -130,16 +140,16 @@ public final class QueuePlayerEngine: AudioEngine {
         lastPlaying = nil
         lastBuffering = nil
 
-        let tracked = track(makeItem(url))
+        let tracked = makeTracked(source, start: start)
         current = tracked
         player.insert(tracked.item, after: nil)
         pendingSeek = start > 0 ? start : nil
-        setNext(nextURL)
+        setNext(nextSource)
     }
 
     /// One player can't overlap two songs, so a `crossfade` is ignored and the change is gapless
     /// (`CrossfadeEngine` does the overlap with two of these).
-    public func setNext(_ url: URL?, crossfade: Crossfade?) {
+    public func setNext(_ source: SongSource?, crossfade: Crossfade?) {
         // The player has moved on by itself and `currentItemChanged` hasn't run yet: `current` has
         // left its queue and `next` may be the item playing, so nothing is touched. That change's
         // `.advanced` (or `.ended`) has the player line up the right next song.
@@ -149,13 +159,13 @@ public final class QueuePlayerEngine: AudioEngine {
             release(next)
             self.next = nil
         }
-        pendingNext = url
+        pendingNext = source
         lineUpNextIfDue()
     }
 
     /// Hands the song lined up next to the player once it's due (`NextLineUp`), or at once (`now`).
     private func lineUpNextIfDue(now: Bool = false) {
-        guard let url = pendingNext, let current, next == nil,
+        guard let source = pendingNext, let current, next == nil,
               player.items().contains(where: { $0 === current.item }) else { return }
         guard now || NextLineUp.isDue(
             currentIsFile: Self.isFile(current.item),
@@ -164,9 +174,12 @@ public final class QueuePlayerEngine: AudioEngine {
             duration: Self.knownDuration(current.item)
         ) else { return }
         pendingNext = nil
-        let item = makeItem(url)
-        guard player.canInsert(item, after: current.item) else { return }
-        let tracked = track(item)
+        // The next song starts from its top.
+        let tracked = makeTracked(source, start: 0)
+        guard player.canInsert(tracked.item, after: current.item) else {
+            release(tracked)
+            return
+        }
         next = tracked
         player.insert(tracked.item, after: current.item)
     }
@@ -175,6 +188,7 @@ public final class QueuePlayerEngine: AudioEngine {
         // Next pressed before the song lined up was handed over: it's handed over now.
         lineUpNextIfDue(now: true)
         guard next != nil else { return }
+        networkFailure = nil
         player.advanceToNextItem()
         currentItemChanged()
     }
@@ -194,6 +208,7 @@ public final class QueuePlayerEngine: AudioEngine {
     }
 
     public func stop() {
+        networkFailure = nil
         release(next)
         release(current)
         next = nil
@@ -223,6 +238,10 @@ public final class QueuePlayerEngine: AudioEngine {
 
     public func seek(to seconds: TimeInterval) {
         guard let current else { return }
+        if PreciseTiming.seekNeedsPreciseItem(current.source.timing, itemIsPrecise: current.isPrecise, target: seconds),
+           current.item.status != .failed, current.item !== networkFailure, replaceCurrent(startingAt: seconds) {
+            return
+        }
         guard current.item.status == .readyToPlay else {
             pendingSeek = seconds
             return
@@ -230,11 +249,45 @@ public final class QueuePlayerEngine: AudioEngine {
         perform(seekTo: seconds)
     }
 
+    /// N86 (D356): a seek on a song that plays as its bytes arrive and can't seek exactly (a streamed FLAC started
+    /// from its top). The same song goes in as a new item with precise timing, in the current one's place, landing at
+    /// `seconds` once it's ready; the song lined up next stays queued after it, and the change is no song's end. The
+    /// player is held silent meanwhile and plays (or stays paused) as asked; the clock holds at the target, as for any
+    /// seek before an item is ready. False when the player has already moved past the item: an ordinary seek then.
+    private func replaceCurrent(startingAt seconds: TimeInterval) -> Bool {
+        guard let old = current, player.items().contains(where: { $0 === old.item }) else { return false }
+        let tracked = makeTracked(old.source, start: seconds)
+        guard player.canInsert(tracked.item, after: old.item) else {
+            release(tracked)
+            return false
+        }
+        player.pause()
+        starvation.reset()
+        isSeeking = false
+        // A seek still in flight was for the old item.
+        seekGeneration += 1
+        pendingSeek = seconds
+        // `current` first: the player's change of item that follows is then no song's end (`currentItemChanged`).
+        current = tracked
+        player.insert(tracked.item, after: old.item)
+        player.remove(old.item)
+        release(old)
+        return true
+    }
+
     // MARK: Items
 
-    private func makeItem(_ url: URL) -> AVPlayerItem {
-        // Precise timing is what lets MP3 and AAC files' gapless information be used.
-        let options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+    /// An item for `source` made to start at `start` seconds, with its observers.
+    private func makeTracked(_ source: SongSource, start: TimeInterval) -> Tracked {
+        let precise = PreciseTiming.isWanted(source.timing, start: start)
+        return track(makeItem(source.url, precise: precise), source: source, isPrecise: precise)
+    }
+
+    private func makeItem(_ url: URL, precise: Bool) -> AVPlayerItem {
+        // Precise timing is what lets MP3 and AAC files' gapless information be used, but it can have the player
+        // read the whole file before the item is ready: a streamed MP3 or AAC goes without it, a streamed FLAC from
+        // its top (`PreciseTiming`, N85, D354; N86, D356).
+        let options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: precise]
         // A server that asks for the device's certificate: the app loads the stream and feeds it (C45).
         let asset = StreamFeeder.asset(for: url, options: options) ?? AVURLAsset(url: url, options: options)
         let item = AVPlayerItem(asset: asset)
@@ -268,9 +321,11 @@ public final class QueuePlayerEngine: AudioEngine {
         preservesPitch ? .spectral : .varispeed
     }
 
-    private func track(_ item: AVPlayerItem) -> Tracked {
+    private func track(_ item: AVPlayerItem, source: SongSource, isPrecise: Bool) -> Tracked {
         Tracked(
             item: item,
+            source: source,
+            isPrecise: isPrecise,
             observers: [
                 item.observe(\.status) { [weak self, weak item] _, _ in
                     Task { @MainActor in
@@ -324,6 +379,16 @@ public final class QueuePlayerEngine: AudioEngine {
     private func currentItemChanged() {
         let item = player.currentItem
         guard item !== current?.item else { return }
+        if let failed = current?.item, failed === networkFailure || Self.failedForNetwork(failed) {
+            // N80 (D306): the player drops an item that failed and moves on, to the song lined up next or to
+            // none. Seen on the simulator: a song whose request brought nothing for 9 s failed, the player emptied
+            // its queue, and that was taken for the song's end, so the next song started and C68's reload never
+            // came. For a network failure the song stays the current one: the player is emptied and stays paused,
+            // and the failure (told now if its status change hasn't come yet) leaves the reload to the model.
+            if failed !== networkFailure { fail(failed) }
+            dropAfterNetworkFailure()
+            return
+        }
         if let next, item === next.item {
             release(current)
             current = next
@@ -450,7 +515,27 @@ public final class QueuePlayerEngine: AudioEngine {
         StreamFeeder.failedOnNetwork(item.asset)
     }
 
+    /// `item` has failed, for a network reason.
+    private static func failedForNetwork(_ item: AVPlayerItem) -> Bool {
+        item.status == .failed && ((item.error.map(NetworkTrouble.isNetwork) ?? false) || failedOnNetwork(item))
+    }
+
+    /// After a network failure the player has moved on by itself: nothing of it plays, and nothing is told.
+    private func dropAfterNetworkFailure() {
+        networkFailure = nil
+        release(next)
+        release(current)
+        next = nil
+        current = nil
+        pendingNext = nil
+        starvation.reset()
+        wantsPlay = false
+        player.pause()
+        player.removeAllItems()
+    }
+
     private func fail(_ message: String, isNetwork: Bool) {
+        networkFailure = isNetwork ? current?.item : nil
         wantsPlay = false
         pendingSeek = nil
         player.pause()

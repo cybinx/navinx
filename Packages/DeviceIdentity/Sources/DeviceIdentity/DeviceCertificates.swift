@@ -34,16 +34,157 @@ public final class DeviceCertificates: Sendable {
     }
 
     private let store: any DeviceKeyStore
-    private let records: DeviceRecords
+    let records: DeviceRecords
+    /// The knock before a session's first HTTP/3 connection (C111, `Knock.swift`).
+    let knocker: Knocker
     private let state = Mutex(State())
     /// What `resetConnections()` runs: each long-lived session's swap for a new one (`RenewableSession`).
     private let resets = Mutex<[@Sendable () -> Void]>([])
     /// What `refresh()` runs besides: the sessions that react to a certificate change only.
     private let certificateChanges = Mutex<[@Sendable () -> Void]>([])
 
-    public init(store: any DeviceKeyStore, records: DeviceRecords = DeviceRecords()) {
+    /// Whether HTTP/3 is tried first at a device-certificate server (C110, D285): `http3Switch`'s value.
+    private let http3Switch: @Sendable () -> Bool
+    /// The last check of whether a lost HTTP/3 connection was a refused certificate (`refusalAfterLostConnection`).
+    private let lastRefusalCheck = Mutex<(host: String, at: Date, refused: URLError.Code?)?>(nil)
+
+    public init(
+        store: any DeviceKeyStore, records: DeviceRecords = DeviceRecords(),
+        http3Switch: @escaping @Sendable () -> Bool = DeviceCertificates.http3LaunchSwitch,
+        knocker: Knocker = Knocker()
+    ) {
         self.store = store
         self.records = records
+        self.http3Switch = http3Switch
+        self.knocker = knocker
+    }
+
+    /// The key store, for the knock's signature.
+    var keyStore: any DeviceKeyStore { store }
+
+    /// The signed-in profile, where the app named one (`use`).
+    var signedInProfile: UUID? { state.withLock { $0.target?.profile } }
+
+    // MARK: - TLS 1.3 and HTTP/3 at a device-certificate server (C110; D285, D287, D288)
+
+    /// On in every build (C110). A debug build can turn it off with the launch argument `-PreferHTTP3 NO`
+    /// (C108's switch, the other way round), to compare with HTTP/2.
+    public static let http3LaunchSwitch: @Sendable () -> Bool = {
+        #if DEBUG
+        // A launch argument is a string: `bool(forKey:)` reads "NO" as false, `as? Bool` read it as missing (N80).
+        UserDefaults.standard.object(forKey: "PreferHTTP3") == nil ? true : UserDefaults.standard.bool(forKey: "PreferHTTP3")
+        #else
+        true
+        #endif
+    }
+
+    /// Whether `target`'s main address is a server this device enrolled at: a request filed there or a
+    /// certificate issued for it (its record's `origin`). Read from the records only, never the Keychain, so
+    /// asking costs nothing and works before the phone's first unlock.
+    private func enrolled(_ target: Target?) -> Bool {
+        guard let target else { return false }
+        return records.record(for: target.profile).belongs(to: DeviceOrigin(host: target.host, port: target.port))
+    }
+
+    /// Whether `url` is the signed-in profile's main address at a server it holds (or asked for) a device
+    /// certificate at: only https, that host and that port.
+    public func isDeviceServer(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host()?.lowercased() else { return false }
+        let target = state.withLock { $0.target }
+        guard let target, target.host == host, target.port == (url.port ?? 443) else { return false }
+        return enrolled(target)
+    }
+
+    /// The least TLS version for a session made now (D288): **TLS 1.3** where the signed-in profile (or
+    /// `login`, a sign-in being checked) is enrolled at its main address, so the device's certificate never
+    /// travels in a TLS 1.2 handshake, where it isn't encrypted; **TLS 1.2** for every other profile and
+    /// server, which iOS already chose wherever a server offers 1.2 or 1.3. A session's floor follows the
+    /// profile because every long-lived session is made again when the profile or its certificate changes
+    /// (`resetConnections()`, `refresh()`).
+    public func tlsFloor(for login: DeviceLogin? = nil) -> tls_protocol_version_t {
+        let target = login.map(\.target) ?? state.withLock { $0.target }
+        return enrolled(target) ? .TLSv13 : .TLSv12
+    }
+
+    /// Sets `configuration`'s least TLS version (`tlsFloor(for:)`).
+    public func secure(_ configuration: URLSessionConfiguration, for login: DeviceLogin? = nil) {
+        configuration.tlsMinimumSupportedProtocolVersion = tlsFloor(for: login)
+    }
+
+    /// Whether a request to `url` asks the system to try HTTP/3 first (`URLRequest.assumesHTTP3Capable`):
+    /// only at a device-certificate server's main address (`isDeviceServer`, D285), where the gateway's
+    /// tokens let a phone in by its first packet (D287). Every other server gets exactly the request it got
+    /// before. Where QUIC gets no answer the system goes on over HTTP/2 by itself (C108: about 0.12 s).
+    ///
+    /// N79: also any https address this phone knows takes knocks (`takesKnocks`: an add-on's answer from
+    /// there, or its DNS record), so a sign-in being checked at a new name, a moved enrolment and a new phone's
+    /// enrolment at a knock-only name go over HTTP/3 too. A server with no knock never has a descriptor.
+    public func prefersHTTP3(for url: URL) -> Bool {
+        http3Switch() && (isDeviceServer(url) || takesKnocks(url))
+    }
+
+    /// Marks `request` for HTTP/3 where `prefersHTTP3(for:)` says so; leaves it untouched otherwise.
+    /// Returns whether it did.
+    @discardableResult
+    public func prepare(_ request: inout URLRequest) -> Bool {
+        guard let url = request.url, prefersHTTP3(for: url) else { return false }
+        request.assumesHTTP3Capable = true
+        return true
+    }
+
+    /// The failures that name a refused or missing client certificate.
+    static let certificateRefusals: Set<URLError.Code> = [.clientCertificateRequired, .clientCertificateRejected]
+
+    /// How long the check over HTTP/2 may take, and how long its verdict stands for the next failures.
+    static let refusalCheckTimeout: TimeInterval = 5
+    static let refusalCheckReuse: TimeInterval = 15
+
+    /// `session.data(for:)`, over HTTP/3 first where `prefersHTTP3(for:)` says so. **Over HTTP/3 the
+    /// gateway's refusal of the device's certificate reads as a lost connection (-1005), where HTTP/2 names
+    /// it (-1206; C108, Q5).** So when an HTTP/3 request fails that way, one small request goes to the same
+    /// address over HTTP/2 (`refusalAfterLostConnection`): if the handshake there refuses the certificate,
+    /// that refusal is thrown (the app shows the certificate's message, and the drop rule doesn't count it);
+    /// otherwise the first failure stands. The request itself is never sent twice.
+    public func data(for request: URLRequest, on session: URLSession) async throws -> (Data, URLResponse) {
+        var request = request
+        guard prepare(&request) else { return try await session.data(for: request) }
+        if let url = request.url { await knock(before: url, on: session) } // the session's first HTTP/3 connection (C111)
+        do {
+            return try await session.data(for: request)
+        } catch let lost as URLError where lost.code == .networkConnectionLost {
+            if let url = request.url, let refused = await refusalAfterLostConnection(at: url, on: session) {
+                throw URLError(refused, userInfo: [NSURLErrorFailingURLErrorKey: url])
+            }
+            throw lost
+        }
+    }
+
+    /// Whether the server at `url`'s origin refuses this device's certificate in an HTTP/2 handshake: the
+    /// refusal's code, or nil (answered, or failed some other way). One check in `refusalCheckReuse` per
+    /// host; the others take its verdict.
+    func refusalAfterLostConnection(at url: URL, on session: URLSession) async -> URLError.Code? {
+        let host = url.host()?.lowercased() ?? ""
+        if let last = lastRefusalCheck.withLock({ $0 }), last.host == host,
+           Date().timeIntervalSince(last.at) < Self.refusalCheckReuse {
+            return last.refused
+        }
+        var components = URLComponents()
+        components.scheme = url.scheme
+        components.host = url.host()
+        components.port = url.port
+        components.path = "/"
+        guard let origin = components.url else { return nil }
+        var check = URLRequest(url: origin, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: Self.refusalCheckTimeout)
+        check.httpMethod = "HEAD"
+        check.assumesHTTP3Capable = false
+        var refused: URLError.Code?
+        do {
+            _ = try await session.data(for: check)
+        } catch let error as URLError where Self.certificateRefusals.contains(error.code) {
+            refused = error.code
+        } catch {}
+        lastRefusalCheck.withLock { $0 = (host, Date(), refused) }
+        return refused
     }
 
     /// `action` runs on every `resetConnections()`, so a session can drop the connections it keeps open.
@@ -258,7 +399,9 @@ public final class LoginSessions: Sendable {
         self.login = login
         let answer = DeviceChallengeAnswer(certificates: certificates, login: login)
         api = RenewableSession(certificates: certificates) {
-            URLSession(configuration: .ephemeral, delegate: answer, delegateQueue: nil)
+            let configuration = URLSessionConfiguration.ephemeral
+            certificates.secure(configuration, for: login)
+            return URLSession(configuration: configuration, delegate: answer, delegateQueue: nil)
         }
         enrol = RenewableSession(certificates: certificates) {
             EnrollClient.makeSession(certificates: certificates, login: login)

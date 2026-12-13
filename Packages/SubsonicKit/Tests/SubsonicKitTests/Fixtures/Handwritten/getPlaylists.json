@@ -28,6 +28,20 @@
           "owner": "api",
           "created": "2026-11-02T08:00:00Z",
           "changed": "2026-11-02T08:00:00Z"
+        },
+        {
+          "id": "pl-3",
+          "name": "Someone's import",
+          "songCount": 4,
+          "public": false,
+          "owner": "someone"
+        },
+        {
+          "id": "pl-4",
+          "name": "Shared mix",
+          "songCount": 3,
+          "public": true,
+          "owner": "someone"
         }
       ]
     }

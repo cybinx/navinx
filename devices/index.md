@@ -127,6 +127,23 @@ Once approved, every connection Navinx makes to the main address's host and port
 - at `optional`, let everything else through too; at `required`, refuse everything else without a valid certificate;
 - remove any header a client sends that your add-on would trust as coming from the proxy (the client's address, the certificate it presented).
 
+## The knock (optional)
+
+A server can keep its HTTP/3 port silent to everyone who hasn't first sent it one small UDP datagram, a *knock*. Navinx knocks only where the server says it takes knocks, in either of two ways:
+
+- **`hello`, `status` and `renew` answers** carry `"knock": { "v": 1, "ports": [443], "key": "<base64>" }`: the UDP ports at the main address's host, and the server's X25519 public key (32 bytes). An answer without the field means no knock (one kept from an earlier answer is forgotten).
+- **A DNS TXT record** at `_navinx-knock._udp.<host>`, read only when the main address gives no answer at all: `v=1 ports=443 key=<base64>` (fields separated by spaces, in any order; `ports` takes up to four, comma-separated). It speaks for the address until the add-on's next answer there. DNS isn't authenticated: a forged record can only send knocks to the wrong place.
+
+**The datagram** is 131 bytes: a version byte (1), a one-time X25519 public key, and a body sealed with ChaCha20-Poly1305 under a key derived (HKDF-SHA256) from that one-time key and the server's. Inside are the kind (device or invite), the time, 8 bytes naming who knocks, and a proof: the device key's ECDSA P-256 signature, or, for a new phone, an HMAC-SHA256 under a key worked out from the invite's code and the username (PBKDF2-SHA256, 600 000 rounds). Every datagram is new and the server takes each one once; nothing ever answers one. The exact layout and test vectors are in Navinx's public source.
+
+**When Navinx knocks:** before a session's first HTTP/3 connection to the main address, and before one after it sat idle for 50 seconds. A new phone knocks with its invite before `hello` and `request`; when the main address gave no answer at all and its TXT record says it takes knocks, Navinx goes straight to the code ("Enter the code from your invite.") and asks `hello` after that knock. Where a knock gets nowhere, Navinx carries on over HTTP/2 as it would anyway.
+
+**Over HTTP/3 a refused client certificate reads as a lost connection,** so a server that refuses one there should also refuse it in an HTTP/2 handshake at the same address, where Navinx asks to tell the two apart.
+
+## A new address for the same server
+
+When someone changes a saved server's address in Navinx (another name for the same server, for example one that takes only knocks), the device's approval stays with the old address unless the new one proves to be the same server: Navinx knocks there (with the new address's knock, the old address's, or its TXT record), then sends one `renew` presenting its current certificate. It moves the approval only if the answer is a new certificate **for the device's own key, signed by the same authority** that signed the one it holds. From then on the new address gets the certificate, the knock, TLS 1.3 and HTTP/3, and the old one gets nothing. Any other answer, or none, makes the new address a different server, as it always was: the certificate isn't shown there, and if signing in there works without it, the old approval is removed with the edit. So a server with several names needs nothing more than to answer `renew` at each.
+
 ## Advice
 
 - **Every refusal the same:** answer a refused login, an unknown request or a bad proof exactly as your music server answers an unknown path, so the routes tell a stranger nothing.

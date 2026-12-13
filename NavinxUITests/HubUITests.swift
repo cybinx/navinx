@@ -11,6 +11,10 @@ import XCTest
 ///   as `test`): four tabs, and no section in Search.
 /// - `shown`: the real server as an allowed account: the third tab appears. **Presses nothing in it**
 ///   (on the real server a request really downloads).
+/// - `admin` (C112): a Navidrome administrator at the dev front with `--devices optional` and a device
+///   waiting, against a **throwaway local Navidrome** (never the owner's server: it makes an account):
+///   Settings → Admin shows the waiting device, the users, New User makes `c112made`, Invite opens the
+///   server's sheet.
 /// - `accounts`: leaves the simulator ready for review (D110): signs in `TEST_RUNNER_NAVINX_LIVE`, then
 ///   adds `TEST_RUNNER_NAVINX_SECOND` through Settings → Server → Add Server, which stays active.
 /// `TEST_RUNNER_NAVINX_SHOTS` (optional) saves pictures for the agent's own checks.
@@ -38,6 +42,7 @@ final class HubUITests: XCTestCase {
             let tab = try XCTUnwrap(waitForThirdTab(), "no third tab for an allowed account")
             shot("shown-home")
             XCTAssertFalse(["Home", "New", "Library", "Search"].contains(tab))
+        case "admin": try admin()
         case "accounts":
             let second = try XCTUnwrap(env["NAVINX_SECOND"], "no second login (TEST_RUNNER_NAVINX_SECOND)")
             try addServer(JSONDecoder().decode(Login.self, from: Data(contentsOf: URL(filePath: second))))
@@ -152,6 +157,45 @@ final class HubUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["hub-section-find"].exists, "a section for an account without the tab")
         XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'hub-'")).count, 0)
         shot("unflagged-search")
+    }
+
+    // MARK: The Admin tab (C112), against a throwaway local Navidrome
+
+    @MainActor
+    private func admin() throws {
+        // Signed in: open again straight onto Settings → Admin (the strip's last tab is off screen).
+        XCTAssert(app.buttons["settingsGear"].waitForExistence(timeout: 15))
+        app.terminate()
+        app.launchArguments = ["-UITestOpenSettings", "-UITestSettingsPage", "admin"]
+        app.launch()
+        XCTAssert(app.descendants(matching: .any)["adminNewUser"].waitForExistence(timeout: 10))
+        XCTAssert(app.descendants(matching: .any)["hub-section-invites"].waitForExistence(timeout: 10), "no waiting screen")
+        sleep(2)
+        shot("admin-top")
+        app.descendants(matching: .any)["adminNewUser"].tap()
+        let username = app.textFields["newUserUsername"]
+        XCTAssert(username.waitForExistence(timeout: 5))
+        for (field, text) in [(username, "c112made"), (app.textFields["newUserName"], "Made Here"),
+                              (app.textFields["newUserEmail"], "made@example.org"),
+                              (app.secureTextFields["newUserPassword"], "made-pass-1")] {
+            field.tap()
+            field.typeText(text)
+        }
+        shot("admin-new-user")
+        app.buttons["newUserCreate"].tap()
+        XCTAssert(app.descendants(matching: .any)["adminUser-c112made"].waitForExistence(timeout: 10), "not listed")
+        let invite = app.buttons["adminInvite-c112made"]
+        XCTAssert(invite.waitForExistence(timeout: 5))
+        for _ in 0..<4 where !invite.isHittable { app.swipeUp() }
+        shot("admin-users")
+        invite.tap()
+        XCTAssert(app.buttons["hub-inviteSend"].waitForExistence(timeout: 10), "no invite sheet")
+        sleep(1)
+        shot("admin-invite-sheet")
+        app.buttons["hub-inviteSend"].tap()
+        XCTAssert(app.descendants(matching: .any)["hub-invite-c112made"].waitForExistence(timeout: 10), "not waiting")
+        sleep(1)
+        shot("admin-after-invite")
     }
 
     // MARK: Helpers

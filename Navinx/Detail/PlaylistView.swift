@@ -18,6 +18,8 @@ struct PlaylistView: View {
     @Environment(DownloadModel.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// The server's section for missing songs, when it offers one to this account (C117).
+    @Environment(\.serverMissing) private var serverMissing
     @State private var playlist: Playlist?
     @State private var isLoading = true
     /// The first load failed for a reason other than the playlist being gone, and nothing earlier
@@ -59,6 +61,12 @@ struct PlaylistView: View {
     @State private var addingEntries: Set<UUID> = []
     /// Another version of a grey row's song is on the server: asked before it is added.
     @State private var closeArrival: Arrival?
+    /// The grey row whose song is being chosen on the server (C116).
+    @State private var choosingFor: MissingEntry?
+    /// Check Again for the whole playlist is on its way (C116).
+    @State private var isCheckingAll = false
+    /// Check Again's close matches, for a quick review (C116).
+    @State private var reviewing: [Arrival] = []
 
     /// Another user's public playlist can be played and queued but not changed: the server would refuse.
     private var canEdit: Bool {
@@ -103,6 +111,15 @@ struct PlaylistView: View {
         // Again on coming back to the page: Check Again may have changed the list.
         .onAppear(perform: loadMissing)
         .onChange(of: account.active?.accountKey.mark) { loadMissing() }
+        // The list changed elsewhere: Check Again by itself may have added songs to this playlist (N84,
+        // D332), which the page then loads from the server.
+        .onReceive(NotificationCenter.default.publisher(for: MissingMusicModel.changed)) { notice in
+            guard MissingMusicModel.isFor(notice, account: missing.account) else { return }
+            missing.reload()
+            if (notice.userInfo?["playlists"] as? [String])?.contains(seed.id) == true, isFromServer {
+                Task { await load() }
+            }
+        }
         // A failed write drops the ones behind it, whose grey rows come back.
         .onChange(of: failures) { addingEntries = [] }
         .alert("Add this version?", isPresented: Binding(get: { closeArrival != nil }, set: { if !$0 { closeArrival = nil } }), presenting: closeArrival) { arrival in
@@ -110,6 +127,16 @@ struct PlaylistView: View {
             Button("Add") { Task { await insert(arrival) } }
         } message: { arrival in
             Text("On your server: " + [arrival.foundTitle, arrival.foundAlbum].compactMap { $0 }.joined(separator: " · "))
+        }
+        .sheet(item: $choosingFor) { entry in
+            ServerSongPicker(entry: entry) { song in choose(song, for: entry) }
+        }
+        .sheet(isPresented: Binding(get: { !reviewing.isEmpty }, set: { if !$0 { reviewing = [] } })) {
+            MissingReviewSheet(arrivals: $reviewing) { arrival in
+                Task { await insert(arrival) }
+            } onPick: { song, entry in
+                choose(song, for: entry)
+            }
         }
         .alert("Remove songs", isPresented: $showsRemoveConfirmation) {
             Button("Cancel", role: .cancel) {}
@@ -240,8 +267,22 @@ struct PlaylistView: View {
                     case .song(let index):
                         songRow(songs, index: index, id: ids[index])
                     case .missing(let entry):
-                        MissingSongRow(entry: entry, isChecking: checkingEntry == entry.id) { check(entry) }
+                        MissingSongRow(entry: entry, isChecking: checkingEntry == entry.id || isCheckingAll) { check(entry) }
                             .modifier(SwipeToRemove(systemImage: "minus.circle", actionName: "Forget") { forget(entry) })
+                            // C116: the server's search, to choose the song that stands in its place.
+                            .modifier(QueueSwipe(isEnabled: true, systemImage: "magnifyingglass") { choosingFor = entry })
+                            .accessibilityAction(named: "Choose from Server") { choosingFor = entry }
+                            .contextMenu {
+                                Button("Choose from Server\u{2026}", systemImage: "magnifyingglass") { choosingFor = entry }
+                                // C117: the server's own section for missing songs, at this song's artist; only
+                                // where the server offers it, named by the server's tab (D106, D298).
+                                if let serverMissing {
+                                    Button(serverMissing.showLabel, systemImage: serverMissing.tabSymbol) {
+                                        serverMissing.open(entry.artist)
+                                    }
+                                }
+                                Button("Forget", systemImage: "minus.circle", role: .destructive) { forget(entry) }
+                            }
                     }
                 }
             }
@@ -392,6 +433,10 @@ struct PlaylistView: View {
                 player.queueUpAll(songs, toasts: toasts)
             }
             BatchItems(source: .playlist(playlist))
+            if hasMissingSongs(playlist), canEditSongs, showsMissing {
+                Button("Check Again", systemImage: "arrow.clockwise") { checkAll() }
+                    .disabled(isCheckingAll)
+            }
             if hasMissingSongs(playlist) {
                 Toggle("Show Missing Songs", systemImage: "music.note.list", isOn: Binding(
                     get: { showsMissing },
@@ -516,6 +561,9 @@ struct PlaylistView: View {
         withAnimation { self.playlist = PlaylistEditing.updated(playlist, songs: withSong) }
         let ids = placed.songIDs
         write(before: playlist, success: "Added \"\(song.title)\" to \(playlist.name)", failure: "Error adding song") { client in
+            // Check Again by itself waits for this write (N84).
+            MissingMusicModel.writesUnderWay += 1
+            defer { MissingMusicModel.writesUnderWay -= 1 }
             do {
                 try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
             } catch {
@@ -524,6 +572,67 @@ struct PlaylistView: View {
             }
             missing.update { $0.added(arrival) }
             addingEntries.remove(entryID)
+        }
+    }
+
+    /// "Choose from Server…" (C116): the picked song stands in the grey row's place, and the remembered
+    /// one leaves the Missing Music list.
+    private func choose(_ song: Song, for entry: MissingEntry) {
+        guard let group = missing.list.groups.first(where: { $0.entries.contains { $0.id == entry.id } }) else { return }
+        let arrival = MissingAdding.chosen(songID: song.id, title: song.title, album: song.album, for: entry, in: group)
+        Task { await insert(arrival) }
+    }
+
+    /// Check Again for the whole playlist (C116), with the same rules as a grey row's tap: the sure ones go
+    /// in at once, in their places, in one write; the close ones are gathered for a quick review; a short
+    /// result says what happened.
+    private func checkAll() {
+        guard !isCheckingAll, let client = account.client, let playlist, isFromServer else { return }
+        let groups = missingGroups(playlist)
+        let total = groups.reduce(0) { $0 + $1.missing.count }
+        guard total > 0 else { return }
+        isCheckingAll = true
+        Task {
+            await library.loadLibraryIfNeeded()
+            let index = await ImportCatalog.index(songs: library.allSongs, albums: library.allAlbums, artists: library.artists)
+            let found = await MissingAdding.arrivals(of: MissingList(groups: groups), savedLibrary: index, search: ImportServerLink(client: client))
+            isCheckingAll = false
+            let sure = found.arrivals.filter { !$0.isClose }
+            let close = found.arrivals.filter(\.isClose)
+            let unchecked = groups.flatMap(\.missing).filter { found.report.songs[$0.asSong] == .missing(.notChecked) }.count
+            if found.arrivals.isEmpty, unchecked > 0 {
+                toasts.show("Couldn't be checked with your server.")
+                return
+            }
+            if !sure.isEmpty { insertAll(sure) }
+            toasts.show(MissingAdding.summary(added: sure.count, toReview: close.count, stillMissing: total - found.arrivals.count))
+            if !close.isEmpty { reviewing = close }
+        }
+    }
+
+    /// Every sure arrival into the playlist at its grey row's place, in one write through the page's queue;
+    /// they leave the Missing Music list once the server has them, and the page loads the songs after.
+    private func insertAll(_ arrivals: [Arrival]) {
+        guard let playlist, isFromServer else { return }
+        let groups = MissingPlacement.groups(in: missing.list, playlistID: playlist.id)
+        let ids = MissingAdding.placedAll(arrivals, groups: groups, into: (playlist.songs ?? []).map(\.id))
+        let entryIDs = Set(arrivals.map(\.entry.id))
+        addingEntries.formUnion(entryIDs)
+        write(before: playlist, success: nil, failure: "Error adding song") { client in
+            MissingMusicModel.writesUnderWay += 1
+            defer { MissingMusicModel.writesUnderWay -= 1 }
+            do {
+                try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
+            } catch {
+                addingEntries.subtract(entryIDs)
+                throw error
+            }
+            missing.update { list in
+                for arrival in arrivals.sorted(by: { $0.entry.position < $1.entry.position }) { list.added(arrival) }
+            }
+            addingEntries.subtract(entryIDs)
+            // The new songs come from the server once the writes are done.
+            reloadsAfterWrites = true
         }
     }
 
@@ -758,7 +867,7 @@ private struct PlaylistReorderList: View {
 
 /// A playlist's song that isn't on the server yet (C79): greyed, text only, no cover, as an offline
 /// song that isn't downloaded. A tap checks the server for it; a swipe left forgets it.
-private struct MissingSongRow: View {
+struct MissingSongRow: View {
     let entry: MissingEntry
     let isChecking: Bool
     let action: () -> Void

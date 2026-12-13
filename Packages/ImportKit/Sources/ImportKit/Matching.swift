@@ -22,6 +22,9 @@ public enum MatchReason: Sendable, Hashable {
     case noArtistGiven
     /// Only one of the names in the source's artist credit is on the server.
     case partOfName
+    /// The same artist and a title alike but for a copy's extra words ("snippet", "official audio"),
+    /// not about the same length (C116).
+    case similarTitle
 
     // Missing.
     /// No artist of that name is on the server.
@@ -71,25 +74,51 @@ public enum MatchVerdict<Found: Sendable & Hashable>: Sendable, Hashable {
 public enum ImportMatcher {
     /// How far apart two lengths may be for the same recording.
     public static let lengthTolerance: TimeInterval = 3
+    /// How far apart two lengths may be for a match that has nothing else to go by but the length: the
+    /// same song on another album, or a title alike but for a copy's extra words (C116).
+    public static let sameRecordingGap: TimeInterval = 2
 
-    /// A song against what the server holds.
+    /// A song against what the server holds. A song with no artist whose title starts with one the server
+    /// knows ("Artist - Title", a file added to a playlist by hand) is matched as that artist's (C116).
     public static func match(_ song: ImportedSong, in index: CatalogIndex) -> MatchVerdict<CatalogSong> {
+        guard ImportNames.artistKey(song.artist).isEmpty else { return matchNamed(song, in: index) }
+        if let split = ImportNames.splitArtist(fromTitle: song.title, isArtist: index.knowsArtist) {
+            var named = song
+            named.artist = split.artist
+            named.title = split.title
+            let verdict = matchNamed(named, in: index)
+            if !verdict.isMissing { return verdict }
+        }
+        // No artist given: the title alone is never sure.
+        let sourceAlbum = song.album.map(ImportNames.albumKey).flatMap { $0.isEmpty ? nil : $0 }
+        let candidates = index.songs(titleKey: ImportNames.titleKey(song.title))
+        guard let best = candidates.min(by: { order($0, $1, sourceAlbum: sourceAlbum, duration: song.duration) }) else {
+            return .missing(.notOnServer)
+        }
+        return .close(best, .noArtistGiven)
+    }
+
+    static func matchNamed(_ song: ImportedSong, in index: CatalogIndex) -> MatchVerdict<CatalogSong> {
         let candidates = index.songs(titleKey: ImportNames.titleKey(song.title))
         let marks = ImportNames.titleMarks(song.title).subtracting([.edition])
         let sourceAlbum = song.album.map(ImportNames.albumKey).flatMap { $0.isEmpty ? nil : $0 }
-
-        guard !ImportNames.artistKey(song.artist).isEmpty else {
-            // No artist given: the title alone is never sure.
-            guard let best = candidates.min(by: { order($0, $1, sourceAlbum: sourceAlbum, duration: song.duration) }) else {
-                return .missing(.notOnServer)
+        func credited(_ songs: [CatalogSong]) -> [CatalogSong] {
+            songs.filter { candidate in
+                ImportNames.artistsMatch(song.artist, candidate.artistNames)
+                    || song.albumArtist.map { ImportNames.artistsMatch($0, candidate.artistNames) } == true
             }
-            return .close(best, .noArtistGiven)
         }
-        let byArtist = candidates.filter { candidate in
-            ImportNames.artistsMatch(song.artist, candidate.artistNames)
-                || song.albumArtist.map { ImportNames.artistsMatch($0, candidate.artistNames) } == true
-        }
+        let byArtist = credited(candidates)
         guard !byArtist.isEmpty else {
+            // Nothing under the plain title: a title alike but for a copy's extra words, by the same artist.
+            // Sure only at about the same length; else asked.
+            let alike = credited(index.songs(looseKey: ImportNames.looseTitleKey(song.title)))
+            if let best = alike.min(by: { order($0, $1, sourceAlbum: sourceAlbum, duration: song.duration) }) {
+                if let gap = gapBetween(song.duration, best.duration), gap <= sameRecordingGap {
+                    return .sure(best, .sameSong)
+                }
+                return .close(best, .similarTitle)
+            }
             return .missing(index.knowsArtist(song.artist) ? .notOnServer : .artistNotOnServer)
         }
 
@@ -103,14 +132,18 @@ public enum ImportMatcher {
             let gap = gapBetween(song.duration, candidate.duration)
             // A remaster mark alone doesn't make another version on the same album: the tags differ,
             // the recording is the album's.
-            let versionsDiffer = sourceAlbum != nil && sameAlbum
-                ? marks.subtracting([.remaster]) != theirs.subtracting([.remaster])
-                : marks != theirs
+            // An edit, remaster or mono mark with the lengths agreeing is the same recording named another
+            // way ("(Extended Edit)" on a copy of the album's cut, C116); live, acoustic, demo, remix and
+            // instrumental never are.
+            let sameLength = gap.map { $0 <= sameRecordingGap } ?? false
+            let loose: Set<VersionMark> = sameLength ? [.remaster, .edit, .mono] : (sourceAlbum != nil && sameAlbum ? [.remaster] : [])
+            let versionsDiffer = marks.subtracting(loose) != theirs.subtracting(loose)
             let reason: MatchReason?
             if versionsDiffer {
                 let mark = marks.symmetricDifference(theirs).sorted { $0.rawValue < $1.rawValue }.first ?? .remaster
                 reason = .otherVersion(mark)
-            } else if !sameAlbum {
+            } else if !sameAlbum, gap.map({ $0 > sameRecordingGap }) ?? true {
+                // On another album (a single, a best-of): the same recording when the lengths agree (C116).
                 reason = .otherAlbum(candidate.album ?? "")
             } else if let gap, gap > lengthTolerance {
                 reason = .otherLength(Int(gap.rounded()))

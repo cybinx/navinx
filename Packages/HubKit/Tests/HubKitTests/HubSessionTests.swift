@@ -1,3 +1,4 @@
+import DeviceIdentity
 import Foundation
 import Synchronization
 import Testing
@@ -737,5 +738,42 @@ struct HubSessionTests {
         }
         #expect(value == nil)
         #expect(await HubSessions.within(.seconds(5)) { 2 } == 2)
+    }
+}
+
+// MARK: - HTTP/3 and the knock at a knocking address (N82)
+
+extension HubSessionTests {
+    /// Certificates that know `host` takes knocks (its DNS record), or know nothing.
+    private static func certificates(knocking host: String?) -> DeviceCertificates {
+        let knocks = KnockDescriptors(defaults: UserDefaults(suiteName: "n82-\(UUID())")!)
+        if let host {
+            _ = knocks.learn(fromDNS: KnockDescriptor(ports: [443], key: Data(repeating: 1, count: 32)),
+                             origin: DeviceOrigin(host: host, port: 443))
+        }
+        return DeviceCertificates(
+            store: KeychainDeviceKeys(), records: DeviceRecords(defaults: UserDefaults(suiteName: "n82-\(UUID())")!),
+            http3Switch: { true }, knocker: Knocker(descriptors: knocks)
+        )
+    }
+
+    /// At a knock-only name every request must ask for HTTP/3 (TCP is dropped there): the session's
+    /// sign-in (`/eq/hello`, `/eq/session`) as well as the signed request after it. At a plain server
+    /// nothing is marked.
+    @Test(arguments: [true, false])
+    func theSignInAsksForHTTP3OnlyAtAKnockingAddress(knocking: Bool) async throws {
+        let host = knocking ? "n82-knocking" : "n82-plain"
+        try Self.serve(host, Plan())
+        let clock = Clock(Self.vectorTime - 900)
+        let sessions = HubSessions(
+            session: StubProtocol.session, now: clock.now, random: { count in Data((0..<count).map { UInt8($0) }) },
+            signInWait: HubSessions.signInWait(limit:), certificates: Self.certificates(knocking: knocking ? host : nil)
+        )
+        let meter = MeterClient(account: Self.account(host, base: "https://\(host)"), sessions: sessions)
+        _ = try await meter.levels(songID: "song")
+        let seen = StubProtocol.requests(host)
+        #expect(Self.requests(host, "/eq/hello").count == 1 && Self.requests(host, "/eq/session").count == 1)
+        #expect(seen.count == 3)
+        #expect(seen.allSatisfy { $0.http3 == knocking })
     }
 }

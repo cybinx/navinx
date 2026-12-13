@@ -53,6 +53,8 @@ public struct CatalogArtist: Sendable, Hashable, Identifiable {
 /// what server searches found added to it.
 public struct CatalogIndex: Sendable {
     private var songsByTitle: [String: [CatalogSong]] = [:]
+    /// The same songs by their loose key (`ImportNames.looseTitleKey`, C116).
+    private var songsByLooseTitle: [String: [CatalogSong]] = [:]
     private var albumsByTitle: [String: [CatalogAlbum]] = [:]
     private var artistsByName: [String: [CatalogArtist]] = [:]
     /// Every artist name a song or album credits, so "is this artist on the server" has an answer for
@@ -70,6 +72,7 @@ public struct CatalogIndex: Sendable {
     public mutating func add(songs: [CatalogSong] = [], albums: [CatalogAlbum] = [], artists: [CatalogArtist] = []) {
         for song in songs where songIDs.insert(song.id).inserted {
             songsByTitle[ImportNames.titleKey(song.title), default: []].append(song)
+            songsByLooseTitle[ImportNames.looseTitleKey(song.title), default: []].append(song)
             for name in song.artistNames { credit(name) }
         }
         for album in albums where albumIDs.insert(album.id).inserted {
@@ -91,6 +94,7 @@ public struct CatalogIndex: Sendable {
     public var songCount: Int { songIDs.count }
 
     func songs(titleKey: String) -> [CatalogSong] { songsByTitle[titleKey] ?? [] }
+    func songs(looseKey: String) -> [CatalogSong] { looseKey.isEmpty ? [] : songsByLooseTitle[looseKey] ?? [] }
     func albums(titleKey: String) -> [CatalogAlbum] { albumsByTitle[titleKey] ?? [] }
     func artists(key: String) -> [CatalogArtist] { artistsByName[key] ?? [] }
 

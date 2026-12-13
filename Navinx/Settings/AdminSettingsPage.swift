@@ -2,12 +2,87 @@ import HubKit
 import SubsonicKit
 import SwiftUI
 
-/// Settings' Admin tab (D274), shown only to a Navidrome administrator (`adminRole`). For now it holds the
-/// server's shared Spotify key, the Client ID every account on the server signs in to Spotify with for the
-/// import (D258, D259): whether one is set (only its last four characters shown), and a field to set or
-/// replace it through the server's own save action, which checks again that the account is an administrator
-/// (`SpotifyKeySaver`). Not in the Flutter app.
+/// Settings' Admin tab (D274), shown only to a Navidrome administrator (`adminRole`). Not in the Flutter app.
+/// - **Waiting** (C112): when the server's add-on approves devices, its `waiting` screen (the phones that
+///   applied, with their four words, Approve and Deny; the invites waiting), drawn as Settings' own
+///   sections. Its words are the server's, so they stay out of the app (D106).
+/// - **Users** (C112): every account, from Navidrome's own user list read as this administrator, with
+///   New User (Navidrome's own API, no add-on needed) and, where the add-on approves devices, Invite
+///   (the server's email-with-code invite, to the address the list gives).
+/// - **People and their devices** (C115, D294): a person opens their approved devices, a device its whole
+///   record with Rename, Revoke and Revoke and Change Password; Remove User; warning marks; the History.
+///   From the add-on's `/panel/a` (`AdminDevicesModel`), where it approves devices.
+/// - **The shared Spotify key** (C93): `SpotifyKeySection`.
 struct AdminSettingsPage: View {
+    /// The add-on's screen for the Admin tab, and the action that opens its invite sheet.
+    static let waitingScreen = "waiting"
+
+    @Environment(AccountModel.self) private var account
+    @Environment(ToastCenter.self) private var toasts
+    @State private var hub = HubModel()
+    @State private var connector = HubConnector()
+    /// Whether the server serves the waiting screen (an add-on that approves devices).
+    @State private var approvesDevices = false
+    /// The devices, for the people's rows and pages (C115).
+    @State private var devices = AdminDevicesModel()
+    @Environment(\.openLibraryRoute) private var openRoute
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if approvesDevices, let waiting = hub.root {
+                HubSectionsView(page: waiting)
+                    .padding(.horizontal, 16)
+                    .environment(\.hubInSettings, true)
+                    .hubRefreshes(waiting)
+            }
+            AdminUsersSection(canInvite: approvesDevices, devices: devices) { await invite($0) }
+            if devices.isOffered {
+                SettingsSection(title: "HISTORY") {
+                    SettingsRow(title: "Revoked Devices and Admin Log", action: { openRoute(.adminHistory(devices)) }) {
+                        SettingsGlyph("clock.arrow.circlepath", colors: gradient(0x8E8E93, 0xAEAEB2))
+                    } trailing: {
+                        ImportChevron()
+                    }
+                    .accessibilityIdentifier("adminHistory")
+                }
+            }
+            SpotifyKeySection()
+        }
+        .environment(hub)
+        .sheet(item: $hub.sheet) { page in
+            HubSheetView(page: page).environment(hub)
+        }
+        .task(id: account.client.map(HubIdentity.init)) { await openWaiting() }
+    }
+
+    private func openWaiting() async {
+        hub.connect = { [account, connector] in
+            connector.connection(client: account.client, offline: account.isOffline, profile: account.active?.id)
+        }
+        hub.onToast = { [toasts] in toasts.show($0) }
+        devices.makeClient = { [account] in AdminDevicesModel.client(for: account.client, profile: account.active?.id) }
+        switch await hub.open(screen: Self.waitingScreen) {
+        case .shown: approvesDevices = true
+        case .absent: approvesDevices = false
+        case .unreachable: break
+        }
+        await devices.reload()
+    }
+
+    /// The server's invite for `user`, to the address Navidrome holds for them: its sheet (the place, Send).
+    private func invite(_ user: ServerUser) async {
+        guard let email = user.email, let waiting = hub.root else { return }
+        await hub.post(
+            HubAction(id: "invite:" + user.username), from: waiting,
+            control: AdminUsersSection.inviteControl(user), adding: ["inviteEmail": email]
+        )
+    }
+}
+
+/// The shared Spotify key for the import (C93, D258, D259): whether one is set (only its last four characters
+/// shown), and a field to set or replace it through the server's own save action, which checks again that the
+/// account is an administrator (`SpotifyKeySaver`).
+struct SpotifyKeySection: View {
     enum KeyStatus: Equatable {
         case checking
         case set(clientID: String)

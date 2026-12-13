@@ -39,6 +39,17 @@
             "returnKey": "go"
           },
           {
+            "type": "field",
+            "id": "inviteEmail",
+            "gap": 12,
+            "placeholder": "Their email",
+            "label": "Their email",
+            "value": "",
+            "paste": false,
+            "keyboard": "text",
+            "returnKey": "go"
+          },
+          {
             "type": "choice",
             "id": "invitePlace",
             "gap": 12,
@@ -62,6 +73,7 @@
               "sends": [
                 "invitePlace",
                 "inviteUser",
+                "inviteEmail",
                 "inviteAddress"
               ]
             }
@@ -82,13 +94,15 @@
             "action": {
               "id": "invite",
               "sends": [
-                "inviteUser",
                 "invitePlace",
+                "inviteUser",
+                "inviteEmail",
                 "inviteAddress"
               ]
             },
             "needs": [
-              "inviteUser"
+              "inviteUser",
+              "inviteEmail"
             ]
           },
           {
@@ -149,7 +163,7 @@
             "id": "device-sample-1",
             "title": "Alex's iPhone",
             "lines": 2,
-            "subtitle": "alex · last seen 14 Nov · until 21 Nov",
+            "subtitle": "alex · last seen 14 Nov · until 14 Dec",
             "button": {
               "id": "revoke-sample-1",
               "label": "Revoke",

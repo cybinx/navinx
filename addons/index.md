@@ -6,6 +6,8 @@ title: Server add-ons
 
 This page is for people who run their own music server and want to add something of their own to Navinx. If you only listen, you don't need it.
 
+For what each of the add-ons Navinx knows does, what a server needs for it, and from which version of Navinx, see [Setting up add-ons]({{ '/addons/setup/' | relative_url }}).
+
 ## What it is
 
 A server's owner can run a small service of their own next to their music server, called an add-on here. If it answers Navinx at `/panel` on the server's own address, the accounts it accepts see **one extra tab** in Navinx, made of the screens it sends. Everyone else, and every server without an add-on, sees Navinx's four tabs (Home, New, Library, Search) and nothing else.
@@ -28,7 +30,7 @@ An add-on **can't**:
 
 - make Navinx send what the person types or taps anywhere but the same server address: every tap and every submit goes to `/panel` there, and nowhere else;
 - open a link, download any file to the phone (pictures aside, above), play anything, or run any code or expression: Navinx only draws the seven parts;
-- reach outside its tab (and its section in Search), change Navinx's settings, or see anything on the phone beyond what the person types into its fields, the choices they pick, what they type in Search while the account has the tab, and the account's login (below); an add-on that also approves devices ([Device approval]({{ '/devices/' | relative_url }})) is sent what the [Privacy Policy]({{ '/privacy/' | relative_url }}) lists under device approval; like any server, an add-on also sees the phone's IP address and when the app asks for the tab (at launch and sign-in, and each time the app comes back to the front);
+- reach outside its tab (and its section in Search), change Navinx's settings, or see anything on the phone beyond what the person types into its fields, the choices they pick, what they type in Search while the account has the tab, the import's Missing Music list when the add-on offers a screen for it (below, "Missing songs from imports"), and the account's login (below); an add-on that also approves devices ([Device approval]({{ '/devices/' | relative_url }})) is sent what the [Privacy Policy]({{ '/privacy/' | relative_url }}) lists under device approval; like any server, an add-on also sees the phone's IP address and when the app asks for the tab (at launch and sign-in, and each time the app comes back to the front);
 - break the app with something new: unknown fields are ignored, an unknown part is skipped, an unknown style takes its default and an unknown colour none, and a screen of any version other than 1 is refused (no tab).
 
 Navinx keeps nothing of the tab on the phone, except that its pictures may stay in the app's caches. It asks again at every launch and sign-in, whenever the app comes back to the front, when the network comes back, and when the address in use changes.
@@ -112,6 +114,12 @@ Content-Type: application/json
 ### Search's section
 
 Whenever the account has the tab (not only while the tab is on screen), when someone has typed at least two characters in Search and stopped for 0.7 seconds, Navinx sends `POST <server>/panel` with `{ "screen": "search", "action": "search", "values": { "q": "<what they typed>" } }`. A reply that replaces the screen with sections shows them in Search, under the results, with Navinx's caption "From your server" over them; an empty `sections` shows nothing. `push` and `sheet` are ignored there. Give that screen the id `search`: taps in the section, and the next query, are posted with the id of the screen your last reply gave. A `refresh` on that screen posts the same search again (`POST /panel`, action `search`, the same `q`); it is never fetched by its id. If your add-on has nothing for Search, answer `{ "present": "replace", "screen": { "v": 1, "id": "search", "title": "", "sections": [] } }`.
+
+### Missing songs from imports
+
+When an import can't find songs on the server, Navinx keeps them on the phone in a Missing Music list. Whenever the account has the tab, Navinx also asks `GET <server>/panel/s/missing`. **Only if that answers `200` with a screen** does Navinx share the list with your add-on: it sends `POST <server>/panel` with `{ "screen": "missing", "action": "share", "values": { "round": "…", "part": "1", "parts": "2", "items": "…" } }`, where `items` is a JSON array, as text, of `[playlist, title, artist, album, seconds]`: the playlist's name and the missing song's title, artist, album and length, one per missing song of each imported playlist, and nothing else. A long list comes in parts of about 30 kB that share one `round`. Navinx sends it after the probe and when the list has changed since it last sent it in that run, when the tab is pulled to refresh, and before opening the screen; answer each part with `{ "present": "none" }`. Any other answer to `GET /panel/s/missing`, and Navinx sends nothing of the list.
+
+When the screen is offered, Navinx also offers two ways into it: a missing song's long press in an imported playlist ("Show in" and your tab's title) and a small bar of missing songs in the Library. Both open your tab with the `missing` screen pushed. From a song, Navinx then posts `{ "screen": "missing", "action": "artist", "values": { "name": "<the song's artist>" } }` and pushes the screen a `push` reply gives; reply `{ "present": "none" }` to leave the `missing` screen on its own.
 
 ## Signing in
 
@@ -259,4 +267,4 @@ reverse_proxy /panel* 127.0.0.1:8790
 
 Then sign in to Navinx as one of `ALLOWED_USERS`, through the proxy's https address: the tab "Hello" appears in third place within a moment.
 
-[Navinx]({{ '/' | relative_url }}) · [Device approval]({{ '/devices/' | relative_url }}) · [Privacy Policy]({{ '/privacy/' | relative_url }}) · [Support]({{ '/support/' | relative_url }})
+[Navinx]({{ '/' | relative_url }}) · [Setting up add-ons]({{ '/addons/setup/' | relative_url }}) · [Device approval]({{ '/devices/' | relative_url }}) · [Privacy Policy]({{ '/privacy/' | relative_url }}) · [Support]({{ '/support/' | relative_url }})

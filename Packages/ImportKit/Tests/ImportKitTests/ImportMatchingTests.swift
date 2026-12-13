@@ -69,7 +69,7 @@ private enum Server {
     }
 
     @Test func anotherAlbumsCutIsClose() {
-        let verdict = ImportMatcher.match(ImportedSong(title: "Low Tide", artist: "The Quiet Fields", album: "Seaside", duration: 180), in: Server.index)
+        let verdict = ImportMatcher.match(ImportedSong(title: "Low Tide", artist: "The Quiet Fields", album: "Seaside", duration: 190), in: Server.index)
         #expect(verdict == .close(Server.tide, .otherAlbum("Best Of")))
     }
 

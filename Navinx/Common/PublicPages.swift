@@ -5,4 +5,6 @@ import Foundation
 nonisolated enum PublicPages {
     static let privacyPolicy = URL(string: "https://cybinx.github.io/navinx/privacy/")!
     static let support = URL(string: "https://cybinx.github.io/navinx/support/")!
+    /// Setting up the server's add-ons, and what each needs from which version (N83, D310): Settings › Server.
+    static let addOnSetup = URL(string: "https://cybinx.github.io/navinx/addons/setup/")!
 }

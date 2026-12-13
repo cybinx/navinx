@@ -39,13 +39,13 @@ final class AppearanceModel {
     }
 
     /// Flutter `AccentColor`, without Material You, which on an iPhone is a fixed purple (D64).
-    /// Purple is the default since C54 (D193): Flutter's red default is Apple Music's red.
+    /// Red is the default again since N84 (D331; purple from C54, D193, to N83).
     nonisolated enum Accent: String, CaseIterable, Identifiable {
         case red, pink, orange, yellow, green, blue, purple
         var id: Self { self }
 
         /// The accent of anyone who never chose one. A choice that was made is kept as it is.
-        static let standard: Self = .purple
+        static let standard: Self = .red
 
         var hex: UInt32 {
             switch self {

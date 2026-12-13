@@ -156,6 +156,8 @@ struct LevelBars: View {
 /// springs back. It's a UIKit recognizer so it can decline vertical drags and leave them to scrolling.
 struct QueueSwipe: ViewModifier {
     let isEnabled: Bool
+    /// The glyph behind the row (a grey row's "Choose from Server…" has its own, C116).
+    var systemImage = "text.badge.plus"
     let action: () -> Void
 
     private static let commitDistance: CGFloat = 72
@@ -184,7 +186,7 @@ struct QueueSwipe: ViewModifier {
                 .frame(width: offset)
                 .overlay(alignment: .leading) {
                     if offset > 15 {
-                        Image(systemName: "text.badge.plus")
+                        Image(systemName: systemImage)
                             .font(.system(size: 22))
                             .foregroundStyle(isPastThreshold ? Color.white : Palette.accent)
                             .scaleEffect(0.6 + 0.5 * progress + (isPastThreshold ? 0.15 : 0))

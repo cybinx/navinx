@@ -859,6 +859,7 @@ extension MatchReason {
         case .otherLength(let seconds): "A different length (\(seconds) seconds apart)"
         case .noArtistGiven: "No artist was given; only the title matches"
         case .partOfName: "Only part of the name matches"
+        case .similarTitle: "A similar title"
         case .artistNotOnServer: "The artist isn't on your server"
         case .notOnServer: "Not on your server"
         case .notChecked: "Couldn't be checked with your server"

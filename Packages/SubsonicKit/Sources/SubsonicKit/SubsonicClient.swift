@@ -451,7 +451,8 @@ extension SubsonicClient {
 // MARK: - Playlists and lyrics
 
 extension SubsonicClient {
-    /// The user's playlists, without songs.
+    /// The user's playlists, without songs: every one the server lists (D297). Navidrome lists a user who
+    /// isn't an admin only their own and others' public ones, and an admin every user's.
     public func playlists() async throws -> [Playlist] {
         try await list("getPlaylists", key: "playlists", as: PlaylistList.self)
     }

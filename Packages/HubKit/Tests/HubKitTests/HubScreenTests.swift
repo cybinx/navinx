@@ -115,6 +115,22 @@ struct HubScreenTests {
         #expect(after.sections.flatMap(\.parts).count == (try rawPartCount(replyData)))
     }
 
+    /// Settings' Admin tab (C112): the add-on's waiting screen and the reply that opens its invite sheet.
+    @Test func theAdminTabsScreensDecodeWhole() throws {
+        let data = try Self.fixture("admin-waiting")
+        let screen = try JSONDecoder().decode(HubScreen.self, from: data)
+        #expect(screen.id == "waiting" && screen.tab == nil && screen.refresh == 10)
+        #expect(screen.sections.flatMap(\.parts).count == (try rawPartCount(data)), "a known part was dropped")
+        #expect(screen.sections.map(\.id).contains("invites"))
+        #expect(screen.sections.contains { $0.id.hasPrefix("pending-") }, "a device waiting, with its words")
+
+        let replyData = try Self.fixture("reply-admin-invite")
+        let reply = try JSONDecoder().decode(HubReply.self, from: replyData)
+        #expect(reply.present == .sheet && reply.screen?.id == "invite")
+        #expect(reply.screen?.sections.flatMap(\.parts).count == (try rawPartCount(replyData)))
+        #expect(reply.screen?.choices.map(\.id) == ["invitePlace"])
+    }
+
     @Test func unknownPartsAndValuesAreSkippedOrDefaulted() throws {
         let screen = try JSONDecoder().decode(HubScreen.self, from: try Self.fixture("unknown-part"))
         #expect(screen.tab?.symbol == "no.such.symbol", "the app falls back when drawing it")

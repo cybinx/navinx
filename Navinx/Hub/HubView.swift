@@ -125,11 +125,18 @@ struct HubSectionsView: View {
     }
 }
 
+extension EnvironmentValues {
+    /// A server screen drawn inside Settings (the Admin tab, C112): section titles as Settings' headers and
+    /// cards as Settings' own, so the page reads as one.
+    @Entry var hubInSettings = false
+}
+
 /// One section: its title (and the title's button), then its parts in a card or on the backdrop.
 private struct HubSectionView: View {
     let section: HubSection
     let page: HubPage
     let inSearch: Bool
+    @Environment(\.hubInSettings) private var inSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -153,10 +160,18 @@ private struct HubSectionView: View {
 
     private func header(_ title: String) -> some View {
         HStack {
-            Text(title)
-                .font(.system(size: inSearch ? 18 : 22, weight: .bold))
-                .tracking(inSearch ? 0 : -0.4)
-                .accessibilityAddTraits(.isHeader)
+            if inSettings {
+                Text(title.uppercased())
+                    .font(.system(size: 13))
+                    .tracking(0.2)
+                    .foregroundStyle(Palette.secondaryText)
+                    .accessibilityAddTraits(.isHeader)
+            } else {
+                Text(title)
+                    .font(.system(size: inSearch ? 18 : 22, weight: .bold))
+                    .tracking(inSearch ? 0 : -0.4)
+                    .accessibilityAddTraits(.isHeader)
+            }
             Spacer(minLength: 8)
             if let button = section.button {
                 HubIconButton(button: button, page: page)

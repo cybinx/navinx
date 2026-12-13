@@ -187,7 +187,7 @@ struct DeviceApprovalView: View {
         case .wrongCode(nil): "That code isn't right."
         case .wrongPlace: "This invite can't be used on this network."
         case .notAccepted: "The server didn't take this request. Try again."
-        case .unreachable: "Can't reach the server. Try again."
+        case .unreachable: "Can't reach the server. Check the code and try again."
         }
     }
 }

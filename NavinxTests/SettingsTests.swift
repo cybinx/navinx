@@ -49,18 +49,18 @@ import UIKit
         try #require(UserDefaults(suiteName: "AppearanceTests-\(UUID().uuidString)"))
     }
 
-    /// Purple since C54 (D193), not Flutter's red; a red chosen before stays red.
-    @Test func systemAndPurpleByDefault() throws {
+    /// Red since N84 (D331; purple from C54, D193); a purple chosen before stays purple.
+    @Test func systemAndRedByDefault() throws {
         let model = AppearanceModel(defaults: try defaults())
         #expect(model.theme == .system)
-        #expect(model.accent == .purple)
-        #expect(AppearanceModel.Accent.standard == .purple)
+        #expect(model.accent == .red)
+        #expect(AppearanceModel.Accent.standard == .red)
     }
 
-    @Test func aChosenRedIsKept() throws {
+    @Test func aChosenPurpleIsKept() throws {
         let defaults = try defaults()
-        defaults.set("red", forKey: "app_accent_color")
-        #expect(AppearanceModel(defaults: defaults).accent == .red)
+        defaults.set("purple", forKey: "app_accent_color")
+        #expect(AppearanceModel(defaults: defaults).accent == .purple)
     }
 
     @Test func choicesAreKeptUnderFlutterKeys() throws {
@@ -79,7 +79,7 @@ import UIKit
         defaults.set("dynamic", forKey: "app_accent_color")
         defaults.set("sepia", forKey: "app_theme_mode")
         let model = AppearanceModel(defaults: defaults)
-        #expect(model.accent == .purple && model.theme == .system)
+        #expect(model.accent == .red && model.theme == .system)
     }
 
     /// Flutter's seven colours (`theme_service.dart`), without Material You.

@@ -667,6 +667,7 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
+        certificates.secure(configuration) // TLS 1.3 at a device-certificate server (D288)
         return URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
     }
 
@@ -693,6 +694,10 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
 
     /// On `StreamFeeder.queue`.
     func start(_ request: URLRequest, handler: any FeedTaskHandler) -> any FeedTask {
+        var request = request
+        if certificates.prepare(&request), let url = request.url { // HTTP/3 first at a device-certificate server (C110)
+            certificates.knockSoon(before: url, on: session) // the session's first HTTP/3 connection (C111)
+        }
         let task = session.dataTask(with: request)
         handlers[ObjectIdentifier(task)] = handler
         task.resume()

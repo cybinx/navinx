@@ -1,4 +1,5 @@
 import HubKit
+import ImportKit
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -30,6 +31,8 @@ struct MainTabView: View {
     /// The server's own tab and Search's section (C27, D106): made again for every account, since this
     /// view is (`RootView` gives it the account's id), so nothing of one account reaches another.
     @State private var hub = HubModel()
+    /// Check Again by itself, for the Missing Music list (N84, D332). Not in the environment: no page reads it.
+    @State private var missingChecker = MissingAutoChecker()
     @State private var hubConnector = HubConnector()
     /// Now playing's open and close, Apple Music's way (C26, D104).
     @State private var nowPlaying = PlayerOpening()
@@ -343,6 +346,18 @@ struct MainTabView: View {
         .environment(library)
         .environment(hub)
         .environment(duoChrome)
+        // The server's section for missing songs, for the grey rows and the Library's bar (C117, D298).
+        .environment(\.serverMissing, serverMissing)
+    }
+
+    /// The way into the server's section for missing songs, while the server offers it to this account.
+    private var serverMissing: ServerMissingLink? {
+        guard hub.offersMissing, let tab = hub.tab else { return nil }
+        return ServerMissingLink(tabTitle: tab.title, tabSymbol: HubSymbol.resolve(tab.symbol)) { artist in
+            overTabsPath.removeAll()
+            selection = .hub
+            Task { await hub.openMissing(artist: artist) }
+        }
     }
 
     /// The Duo's side strip, hinge and window, and the fold's state.
@@ -452,7 +467,12 @@ struct MainTabView: View {
                 )
             }
             hub.onToast = { [toasts] in toasts.show($0) }
+            // The phone's Missing Music list, for the server's section of it (C117, D298).
+            hub.missingList = { [account] in
+                account.active.map { MissingMusicModel.store.load(account: $0.accountKey.mark) } ?? MissingList()
+            }
             await hub.probe()
+            await hub.checkMissing()
         }
         .onChange(of: scenePhase) { _, phase in
             #if DEBUG
@@ -460,10 +480,18 @@ struct MainTabView: View {
             #endif
             // (C104: the accent reaches every window again, one made while the app was away too.)
             if phase == .active { appearance.applyToWindows() }
-            if phase == .active { Task { await hub.probe() } }
+            if phase == .active { Task { await hub.probe(); await hub.checkMissing() } }
+            // N84 (D332): has the server's library changed? (At most once a minute; nothing for an empty list.)
+            if phase == .active { missingChecker.request(account: account, library: library, stampOnly: true) }
         }
         .onChange(of: network.isConnected) { _, connected in
-            if connected { Task { await hub.probe() } }
+            if connected { Task { await hub.probe(); await hub.checkMissing() } }
+            if connected { missingChecker.request(account: account, library: library, stampOnly: true) }
+        }
+        // Check Again by itself (N84, D332): once the saved library is there (launch, sign-in, back online)
+        // and after each finished library sync.
+        .onChange(of: MissingCheckMoment(synced: library.lastSynced, account: account.active?.accountKey.mark, isOnline: account.client != nil), initial: true) {
+            missingChecker.request(account: account, library: library)
         }
     }
 
@@ -620,4 +648,11 @@ struct MainTabView: View {
         .environment(NetworkMonitor())
         .environment(AppNavigator.shared)
         .environment(ImportOffer())
+}
+
+/// When Check Again by itself is asked for (N84): the saved library's last sync, the account, online.
+private struct MissingCheckMoment: Equatable {
+    let synced: Date?
+    let account: String?
+    let isOnline: Bool
 }

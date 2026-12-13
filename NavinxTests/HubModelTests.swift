@@ -1,6 +1,7 @@
 import DeviceCheck
 import Foundation
 import HubKit
+import ImportKit
 import PlaybackKit
 import SubsonicKit
 import UIKit
@@ -656,6 +657,106 @@ struct HubModelTests {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
         shifted.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
         #expect(abs(blue - 1) < 0.001 && red < 0.001 && green < 0.001)
+    }
+}
+
+/// The server's section for the phone's Missing Music (C117, D298).
+@MainActor
+struct HubMissingTests {
+    private func model(_ fake: FakeHub, list: MissingList) -> HubModel {
+        let model = HubModel()
+        model.connect = { .ready(fake) }
+        model.missingList = { list }
+        return model
+    }
+
+    private func list(_ songs: [(String, String)]) -> MissingList {
+        MissingList(groups: [MissingGroup(kind: .playlist, name: "Road Trip", source: .spotifyDataDownload, waits: false,
+                                          playlistID: "pl-1", entries: songs.enumerated().map { index, song in
+            MissingEntry(title: song.0, artist: song.1, album: "An Album", duration: 200, position: index)
+        })])
+    }
+
+    private let artists = HubScreen(id: "missing", title: "Missing", sections: [])
+    private let artist = HubScreen(id: "missing-artist-abc", title: "Radiohead", sections: [])
+
+    @Test func notOfferedAsksAgainLaterAndSendsNothing() async {
+        let fake = FakeHub(.shown(root()))
+        let model = model(fake, list: list([("Nude", "Radiohead")]))
+        await model.probe()
+        await model.checkMissing()
+        #expect(!model.offersMissing)
+        #expect(await fake.sent.isEmpty, "the list goes only to a server that offers the section")
+        await fake.set(screen: artists)
+        await model.checkMissing()
+        #expect(model.offersMissing)
+        // Then the list goes, and the tab's root is asked again for its count.
+        #expect(await fake.fetched == ["missing", "missing", "main"])
+        #expect(await fake.sent.count == 1)
+    }
+
+    @Test func theListGoesOnceUntilItChanges() async {
+        let fake = FakeHub(.shown(root()))
+        await fake.set(screen: artists)
+        var songs = list([("Nude", "Radiohead")])
+        let model = HubModel()
+        model.connect = { .ready(fake) }
+        model.missingList = { songs }
+        await model.probe()
+        await model.checkMissing()
+        let first = await fake.sent
+        #expect(first.count == 1 && first[0].screen == "missing" && first[0].action == "share")
+        #expect(first[0].values["items"] == #"[["Road Trip","Nude","Radiohead","An Album","200"]]"#)
+        await model.checkMissing()
+        #expect(await fake.sent.count == 1, "the same list isn't sent again")
+        songs = list([("Nude", "Radiohead"), ("Airbag", "Radiohead")])
+        await model.checkMissing()
+        #expect(await fake.sent.count == 2)
+        // A refused tab forgets it all: the next account's list goes again.
+        await fake.set(probe: .absent)
+        await model.probe()
+        #expect(!model.offersMissing)
+    }
+
+    @Test func openingGoesToTheArtistOverTheList() async {
+        let fake = FakeHub(.shown(root()))
+        await fake.set(screen: artists)
+        await fake.set(reply: .success(HubReply(present: .push, screen: artist)))
+        let model = model(fake, list: list([("Nude", "Radiohead")]))
+        await model.probe()
+        await model.checkMissing()
+        #expect(await model.openMissing(artist: "Radiohead"))
+        #expect(model.path.count == 2)
+        let pages = model.path.compactMap { if case .screen(let id) = $0 { model.page(id)?.screen.id } else { nil } }
+        #expect(pages == ["missing", "missing-artist-abc"])
+        #expect(await fake.sent.last == HubRequest(screen: "missing", action: "artist", values: ["name": "Radiohead"]))
+        // No artist: the list alone; and an artist the server doesn't list leaves the list alone too.
+        await fake.set(reply: .success(HubReply(present: .none)))
+        #expect(await model.openMissing(artist: "Someone Else"))
+        #expect(model.path.count == 1)
+    }
+
+    @Test func nothingOpensWhereItIsntOffered() async {
+        let fake = FakeHub(.shown(root()))
+        let model = model(fake, list: list([("Nude", "Radiohead")]))
+        await model.probe()
+        await model.checkMissing()
+        #expect(await !model.openMissing(artist: nil))
+        #expect(model.path.isEmpty)
+    }
+
+    @Test func theBarCountsSongsAndIsHiddenPerAccount() throws {
+        #expect(MissingBarSetting.text(MissingList()) == nil)
+        #expect(MissingBarSetting.text(list([("Nude", "Radiohead")])) == "1 song missing")
+        #expect(MissingBarSetting.text(list([("Nude", "Radiohead"), ("Airbag", "Radiohead")])) == "2 songs missing")
+        let defaults = try #require(UserDefaults(suiteName: "HubMissingTests"))
+        defaults.removePersistentDomain(forName: "HubMissingTests")
+        #expect(!MissingBarSetting.isHidden(profile: "a", defaults: defaults))
+        MissingBarSetting.setHidden(true, profile: "a", defaults: defaults)
+        #expect(MissingBarSetting.isHidden(profile: "a", defaults: defaults))
+        #expect(!MissingBarSetting.isHidden(profile: "b", defaults: defaults), "per account")
+        MissingBarSetting.setHidden(false, profile: "a", defaults: defaults)
+        #expect(!MissingBarSetting.isHidden(profile: "a", defaults: defaults))
     }
 }
 

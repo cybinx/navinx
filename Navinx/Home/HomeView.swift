@@ -22,6 +22,8 @@ struct HomeView: View {
     @Binding var path: [LibraryRoute]
     @State private var category: HomeCategory = .all
     @State private var feed = HomeFeed()
+    /// Pulls to refresh this session: each moves the rows to a fresh seed (N78, D302).
+    @State private var refreshes = 0
     @State private var isPlaybackOpen = false
     /// The recap's banner, worked out off the main actor when the library changes (C54).
     @State private var showsRecapBanner = false
@@ -32,6 +34,21 @@ struct HomeView: View {
 
     /// The songs recommendations work from: the full library once it's synced.
     private var songs: [Song] { library.allSongs.isEmpty ? library.randomSongs : library.allSongs }
+
+    /// Today's seed for this account; a pull to refresh moves it on (N78, D302).
+    private var feedSeed: FeedSeed {
+        FeedSeed(day: .now, account: account.active?.accountKey.mark ?? "", refreshes: refreshes)
+    }
+
+    /// Held still while the first sync fills the library: see `HomeFeed.key`.
+    private var feedKey: String {
+        HomeFeed.key(
+            data: recommendations.data,
+            songCount: songs.count,
+            isLibraryWhole: !library.allSongs.isEmpty && !library.isFillingSongs,
+            seed: feedSeed
+        )
+    }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -48,7 +65,11 @@ struct HomeView: View {
                 }
             }
             // A separate task: a cancelled pull (the list changing under it) must not stop the load.
-            .refreshable { await Task { await library.refresh() }.value }
+            // The pull also reshuffles the rows, with the next seed (N78, D302).
+            .refreshable {
+                await Task { await library.refresh() }.value
+                refreshes += 1
+            }
             .keepsBottomRoom()
             .background(Palette.background)
             .safeAreaBar(edge: .top) { chips }
@@ -82,7 +103,7 @@ struct HomeView: View {
                 RecapSeason.showsBanner(on: today, songs: songs)
             }.value
         }
-        .task(id: HomeFeed.key(data: recommendations.data, songs: songs)) { await rankFeed() }
+        .task(id: feedKey) { await rankFeed() }
         .task(id: showsPinnedPlaylists ? pinnedPlaylists.loadKey(library.playlists) : "") {
             guard showsPinnedPlaylists else { return }
             await pinnedPlaylists.loadSongs(library.playlists, client: account.client)
@@ -128,8 +149,9 @@ struct HomeView: View {
         let data = recommendations.data
         let songs = songs
         let hour = Calendar.current.component(.hour, from: .now)
+        let seed = feedSeed
         let ranked = await Task.detached(priority: .userInitiated) {
-            HomeFeed.make(data: data, songs: songs, hour: hour)
+            HomeFeed.make(data: data, songs: songs, hour: hour, seed: seed)
         }.value
         if !Task.isCancelled { feed = ranked }
     }

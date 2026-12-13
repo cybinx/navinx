@@ -11,6 +11,8 @@ enum LibraryRoute: Hashable {
     case importMusic, importAppleMusic, importResult(ImportedLibrary), missingMusic
     /// The import's Spotify sign-in: the own-key page and the reading.
     case importSpotify(SpotifyImportRoute)
+    /// The Admin tab's people, devices and history (C115).
+    case adminPerson(AdminPersonRoute), adminDevice(AdminDeviceRoute), adminHistory(AdminDevicesModel)
 }
 
 /// The page for a route: in whichever tab's stack it was pushed, or over the tabs (Settings and the pages
@@ -45,6 +47,9 @@ struct RouteDestination: View {
         case .importSpotify(let route): route.page
         case .importResult(let library): ImportResultPage(library: library)
         case .missingMusic: MissingMusicPage()
+        case .adminPerson(let route): AdminPersonPage(route: route)
+        case .adminDevice(let route): AdminDevicePage(route: route)
+        case .adminHistory(let model): AdminHistoryPage(model: model)
         case .settings: SettingsView()
         case .addServer: AddServerView()
         }

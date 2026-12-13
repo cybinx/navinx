@@ -18,6 +18,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         var url: URL
         var headers: [String: String]
         var body: Data?
+        /// Whether the request asked for HTTP/3 first (`assumesHTTP3Capable`, N82).
+        var http3 = false
     }
 
     nonisolated(unsafe) private static var answers: [String: @Sendable (Seen) -> Answer] = [:]
@@ -58,7 +60,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
             body = data
         }
         let request = Seen(
-            method: request.httpMethod ?? "GET", url: url, headers: request.allHTTPHeaderFields ?? [:], body: body
+            method: request.httpMethod ?? "GET", url: url, headers: request.allHTTPHeaderFields ?? [:], body: body,
+            http3: request.assumesHTTP3Capable
         )
         let handler = Self.lock.withLock {
             Self.seen[host, default: []].append(request)

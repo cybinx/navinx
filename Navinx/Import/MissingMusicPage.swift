@@ -10,6 +10,8 @@ struct MissingMusicPage: View {
     @State private var missing = MissingMusicModel()
     @State private var checking = false
     @State private var confirmingRemoveAll = false
+    /// Check Again by itself: what it found (N84, D332).
+    @State private var autoNote = MissingAutoChecker.foundNothingNote
 
     var body: some View {
         let sections = MissingRows.sections(missing.list)
@@ -20,6 +22,16 @@ struct MissingMusicPage: View {
                 Text(summary)
                     .importNote()
                     .accessibilityIdentifier("missingSummary")
+                // N84 (D332): Check Again by itself, quietly.
+                if !missing.list.isEmpty {
+                    Text(autoNote)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Palette.secondaryText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                        .padding(.top, -12)
+                        .accessibilityIdentifier("missingAutoNote")
+                }
                 SettingsSection(title: "THE LIST") {
                     SettingsRow(title: "Check Again", subtitle: "Look for these on your server", action: { checking = true }) {
                         SettingsGlyph.accent("arrow.clockwise")
@@ -77,13 +89,25 @@ struct MissingMusicPage: View {
         }
         .background(Palette.background)
         .ownPageTitle("Missing Music")
-        .task { missing.load(account: account.active?.accountKey.mark) }
+        .task {
+            missing.load(account: account.active?.accountKey.mark)
+            autoNote = MissingAutoChecker.note(account: account.active?.accountKey.mark)
+        }
+        // Check Again by itself (or another page) changed the list.
+        .onReceive(NotificationCenter.default.publisher(for: MissingMusicModel.changed)) { notice in
+            guard MissingMusicModel.isFor(notice, account: missing.account) else { return }
+            missing.reload()
+            autoNote = MissingAutoChecker.note(account: missing.account)
+        }
         .sheet(isPresented: $checking) {
             MissingCheckSheet(missing: missing)
         }
         .alert("Remove all missing music?", isPresented: $confirmingRemoveAll) {
             Button("Cancel", role: .cancel) {}
-            Button("Remove All", role: .destructive) { missing.update { $0.removeAll() } }
+            Button("Remove All", role: .destructive) {
+                missing.update { $0.removeAll() }
+                if let mark = missing.account { MissingAutoChecker.clearFound(account: mark) }
+            }
         } message: {
             Text("Navinx stops looking for them. Nothing on your server changes.")
         }
@@ -386,7 +410,9 @@ private struct MissingCheckSheet: View {
         let taken = sure + close.filter { acceptedClose.contains($0.id) }
         missing.update { $0.take(taken) }
         phase = .writing
+        MissingMusicModel.writesUnderWay += 1
         Task {
+            defer { MissingMusicModel.writesUnderWay -= 1 }
             var list = missing.list
             let outcome = await ImportWriting.run(&list, writer: ImportServerLink(client: client)) { done, total in
                 await MainActor.run { progress = (done, total) }

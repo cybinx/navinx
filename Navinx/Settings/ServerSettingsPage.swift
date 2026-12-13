@@ -11,6 +11,7 @@ struct ServerSettingsPage: View {
     @State private var showsSwitcher = false
     @State private var confirmingLogout = false
     @State private var missing = MissingMusicModel()
+    @State private var showsMissingBar = true
 
     var body: some View {
         VStack(spacing: 24) {
@@ -34,7 +35,24 @@ struct ServerSettingsPage: View {
                     }
                     .accessibilityIdentifier("settingsMissingMusic")
                 }
+                // The Library's bar for missing songs (C117, D298): hidden from the bar, shown again here.
+                SettingsRule()
+                SettingsSwitchRow(
+                    title: "Missing Songs in Library", subtitle: "A bar under Your Library's title",
+                    isOn: Binding(
+                        get: { showsMissingBar },
+                        set: { shows in
+                            showsMissingBar = shows
+                            MissingBarSetting.setHidden(!shows, profile: account.active?.id.uuidString)
+                        }
+                    ),
+                    identifier: "settingsMissingBar"
+                ) {
+                    SettingsGlyph("rectangle.topthird.inset.filled", colors: gradient(0xFF9500, 0xFFB340))
+                }
             }
+            // The server's add-ons (N83, D310): not in the Flutter app.
+            ServerAddOnsSection()
             SettingsSection(title: "ACCOUNT") {
                 SettingsRow(title: "Sign Out", titleColor: Color(hex: 0xFF3B30), action: { confirmingLogout = true }) {
                     SettingsGlyph("person.crop.circle.badge.xmark", colors: gradient(0xFF3B30, 0xFF453A))
@@ -46,7 +64,10 @@ struct ServerSettingsPage: View {
             ServerPickerSheet(onAddServer: { openRoute(.addServer) })
         }
         .signOutAlert(isPresented: $confirmingLogout)
-        .onAppear { missing.load(account: account.active?.accountKey.mark) }
+        .onAppear {
+            missing.load(account: account.active?.accountKey.mark)
+            showsMissingBar = !MissingBarSetting.isHidden(profile: account.active?.id.uuidString)
+        }
     }
 
     /// Flutter `_buildSavedServersSection`: a header with "Manage", then every server, then Add.

@@ -4,7 +4,7 @@ title: Privacy Policy
 
 # Privacy Policy
 
-*Last updated: 22 November 2026*
+*Last updated: 30 November 2026*
 
 Navinx is a music player for your own Navidrome or Subsonic server. It's built to keep your data between you and your server.
 
@@ -41,6 +41,8 @@ Navinx also asks the same address for a few things only an add-on on that server
 - if the server asks for it, Apple's App Attest certificate (above).
 
 These go to the server for its owner to approve. The server answers with a certificate that Navinx then shows to that server, at that address, only. Later, when the certificate is due for renewal, Navinx sends that server a new certificate request for the same key.
+
+**The knock.** Only for a server that says it takes knocks, Navinx looks up that server's DNS TXT record (through your iPhone's DNS resolver) and sends the server a small UDP packet, a knock, before connecting. Nothing goes anywhere but your server and your DNS resolver.
 
 ## Stored on your iPhone
 
@@ -90,7 +92,7 @@ Navinx can bring your playlists, liked songs, albums and artists over from Apple
 - **Spotify** is read from files you pick yourself (the data download Spotify emails you, or playlist files), or, if you sign in to Spotify, with Spotify's own sign-in in a sheet that iOS shows: Navinx asks Spotify, read-only, for your playlists, liked songs, saved albums and followed artists, on your iPhone, and keeps nothing of them after the import.
 - **Your Spotify sign-in** uses a Client ID from a Spotify developer app. Your server's owner can set one for everyone on that server (your server hands it to Navinx; it is not a secret), or you can paste your own. Spotify lists, by email, the people allowed to use a developer app, and Spotify's own terms apply to that sign-in. Navinx keeps the permission Spotify gives it in your iPhone's Keychain until you choose Disconnect Spotify, sign out or remove the server; it never reaches the developer.
 - **Finding the same music** happens on your own server, with your own login: Navinx searches your server for the songs, albums and artists it read. Nothing is written to your server until you confirm, and then only what you chose: the playlists, and the favorites.
-- **What your server doesn't have** can be kept on your iPhone in a "Missing Music" list (the song, artist and album names, and where they belong), so you can check again later. It stays on this iPhone, goes into your iPhone's backups like any app's data, and is deleted when you remove it or remove that saved server.
+- **What your server doesn't have** can be kept on your iPhone in a "Missing Music" list (the song, artist and album names, and where they belong), so you can check again later. It is kept on this iPhone, goes into your iPhone's backups like any app's data, and is deleted when you remove it or remove that saved server. If your own server's add-on offers a screen for missing songs (in its tab, above), Navinx also sends that server the list's imported playlists (each playlist's name, and each missing song's title, artist, album and length), at the same address and with your login, and to no one else; a server that doesn't offer that screen is sent nothing of it.
 
 Nothing of your Apple Music library, your Spotify files or what Navinx reads from Spotify reaches the developer or anyone but the service you signed in to.
 

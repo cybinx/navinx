@@ -96,6 +96,7 @@ public struct HubClient: HubAPI {
     private func makeRequest(_ url: URL, timeout: TimeInterval) -> URLRequest {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        DeviceCertificates.shared.prepare(&request) // HTTP/3 first at a device-certificate server (C110)
         return request
     }
 
@@ -124,7 +125,11 @@ public struct HubClient: HubAPI {
     /// An ephemeral session that never follows a redirect, replaced by a new one whenever the device's
     /// certificate is stored, renewed or removed, so no connection opened before goes on without it.
     public static var session: URLSession { sessions.session }
-    static let sessions = RenewableSession { makeSession(.ephemeral) }
+    static let sessions = RenewableSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        DeviceCertificates.shared.secure(configuration) // TLS 1.3 at a device-certificate server (D288)
+        return makeSession(configuration)
+    }
 
     /// A session over `configuration` (tests add their stub protocol) that never follows a redirect.
     public static func makeSession(_ configuration: URLSessionConfiguration) -> URLSession {
@@ -181,12 +186,15 @@ enum HubTransport {
         .seconds(timeout.isFinite ? min(max(timeout, 1), 3600) * 2 : 60)
     }
 
+    /// `certificates` marks the request for HTTP/3 and knocks first where its address wants that (N82):
+    /// every request here goes through it, the session's sign-in (`HubSessions`) included.
     static func load(
-        _ request: URLRequest, session: URLSession, maxBytes: Int = maxBytes, deadline: Duration? = nil
+        _ request: URLRequest, session: URLSession, maxBytes: Int = maxBytes, deadline: Duration? = nil,
+        certificates: DeviceCertificates = .shared
     ) async throws(HubError) -> (Data, HTTPURLResponse) {
         let limit = deadline ?? Self.deadline(for: request.timeoutInterval)
         let outcome = await withTaskGroup(of: Result<(Data, HTTPURLResponse), HubError>?.self) { group in
-            group.addTask { await fetch(request, session: session, maxBytes: maxBytes) }
+            group.addTask { await fetch(request, session: session, maxBytes: maxBytes, certificates: certificates) }
             group.addTask {
                 try? await Task.sleep(for: limit)
                 return nil
@@ -199,8 +207,15 @@ enum HubTransport {
     }
 
     private static func fetch(
-        _ request: URLRequest, session: URLSession, maxBytes: Int
+        _ request: URLRequest, session: URLSession, maxBytes: Int, certificates: DeviceCertificates
     ) async -> Result<(Data, HTTPURLResponse), HubError> {
+        // N82: marked here, not only where a request is built: the session's sign-in (`/eq/hello`,
+        // `/eq/session`) was built unmarked, went over TCP and was dropped at a knock-only name.
+        var request = request
+        certificates.prepare(&request) // HTTP/3 first at a device-certificate or knocking address (C110, N79)
+        if request.assumesHTTP3Capable, let url = request.url {
+            await certificates.knock(before: url, on: session) // C111: the session's first HTTP/3 connection
+        }
         do {
             let (bytes, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { return .failure(.unreachable) }

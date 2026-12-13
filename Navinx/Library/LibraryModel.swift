@@ -15,6 +15,9 @@ final class LibraryModel {
     private(set) var randomSongs: [Song] = []
     private(set) var isLoading = false
     private(set) var isSyncingQuietly = false
+    /// The first full sync is publishing `allSongs` as it goes (every 50 albums): Home holds its rows
+    /// still until it ends (N78, D302).
+    private(set) var isFillingSongs = false
     /// When the saved library was last brought up to date.
     private(set) var lastSynced: Date?
 
@@ -108,6 +111,7 @@ final class LibraryModel {
         syncTask?.cancel()
         playlistSave?.cancel()
         isSyncingQuietly = false
+        isFillingSongs = false
     }
 
     /// Keeps a playlist as the page loaded it, for offline.
@@ -125,6 +129,13 @@ final class LibraryModel {
             guard !Task.isCancelled, !isStopped else { return }
             await cache.savePlaylists(saved, key: cacheKey, generation: generation)
         }
+    }
+
+    /// The artist list, once the launch's first load has had its chance to fill it (Search's close
+    /// spellings, C106: words searched right at launch would otherwise meet an empty list).
+    func loadedArtists() async -> [Artist] {
+        if artists.isEmpty { await startTask?.value }
+        return artists
     }
 
     /// Flutter `ensureLibraryLoaded`: the first page that needs the full lists (the Library tab,
@@ -371,6 +382,8 @@ final class LibraryModel {
         allAlbums = albums
 
         let publishesAsItGoes = allSongs.isEmpty
+        isFillingSongs = publishesAsItGoes
+        defer { isFillingSongs = false }
         var seen = Set<String>()
         var songs: [Song] = []
         var isComplete = true
@@ -398,6 +411,8 @@ final class LibraryModel {
         }
         guard isComplete || publishesAsItGoes else { return }
         allSongs = songs
+        // Home ranks once more, now, not after the save below.
+        isFillingSongs = false
         guard isComplete else { return }
 
         let now = Date.now

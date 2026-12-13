@@ -21,7 +21,9 @@ enum TestCertificate {
 
     static func sequence(_ parts: Data...) -> Data { element(0x30, parts.reduce(Data(), +)) }
 
-    static func make(for key: any DeviceKey, serial: UInt8 = 1) throws -> Data {
+    /// `signer`: the issuing key (N79: a stand-in device CA, whose own certificate is `make(for: signer)`);
+    /// nil: self-signed.
+    static func make(for key: any DeviceKey, serial: UInt8 = 1, signer: (any DeviceKey)? = nil) throws -> Data {
         let ecdsaSHA256 = Data([0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02])
         let commonName = Data([0x06, 0x03, 0x55, 0x04, 0x03])
         let name = sequence(element(0x31, sequence(commonName, element(0x0C, Data("device test".utf8)))))
@@ -35,7 +37,7 @@ enum TestCertificate {
             name,
             key.subjectPublicKeyInfo
         )
-        let signature = try key.sign(tbs)
+        let signature = try (signer ?? key).sign(tbs)
         return sequence(tbs, sequence(ecdsaSHA256), element(0x03, Data([0]) + signature))
     }
 

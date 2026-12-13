@@ -17,17 +17,15 @@ nonisolated struct ImportServerLink: ImportServerSearch, ImportWriter {
     }
 
     func ownedPlaylistNames() async throws -> [String] {
-        let user = client.config.username.trimmingCharacters(in: .whitespaces).lowercased()
-        return try await client.playlists()
-            .filter { $0.owner.map { $0.lowercased() == user } ?? true }
-            .map(\.name)
+        try await client.playlists().owned(by: client.config.username).map(\.name)
     }
 
     func createPlaylist(name: String, songIDs: [String]) async throws -> String {
         let made = try await client.createPlaylist(name: name, songIDs: songIDs)
         if let id = made?.id, !id.isEmpty { return id }
-        // A server that gives nothing back: the newest playlist of that name is the one just made.
-        let named = try await client.playlists().filter { $0.name == name }
+        // A server that gives nothing back: the newest of the user's own playlists of that name is the one
+        // just made (never another user's of the same name, D293).
+        let named = try await client.playlists().owned(by: client.config.username).filter { $0.name == name }
         guard let newest = named.max(by: { ($0.created ?? .distantPast) < ($1.created ?? .distantPast) }) else {
             throw SubsonicError.invalidResponse
         }

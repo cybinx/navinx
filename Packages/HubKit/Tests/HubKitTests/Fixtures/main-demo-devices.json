@@ -37,6 +37,17 @@
           "returnKey": "go"
         },
         {
+          "type": "field",
+          "id": "inviteEmail",
+          "gap": 12,
+          "placeholder": "Their email",
+          "label": "Their email",
+          "value": "",
+          "paste": false,
+          "keyboard": "text",
+          "returnKey": "go"
+        },
+        {
           "type": "choice",
           "id": "invitePlace",
           "gap": 12,
@@ -60,6 +71,7 @@
             "sends": [
               "invitePlace",
               "inviteUser",
+              "inviteEmail",
               "inviteAddress"
             ]
           }
@@ -80,13 +92,15 @@
           "action": {
             "id": "invite",
             "sends": [
-              "inviteUser",
               "invitePlace",
+              "inviteUser",
+              "inviteEmail",
               "inviteAddress"
             ]
           },
           "needs": [
-            "inviteUser"
+            "inviteUser",
+            "inviteEmail"
           ]
         },
         {

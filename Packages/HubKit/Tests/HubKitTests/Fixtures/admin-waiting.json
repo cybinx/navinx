@@ -1,0 +1,140 @@
+{
+  "v": 1,
+  "id": "waiting",
+  "title": "",
+  "refresh": 10,
+  "sections": [
+    {
+      "id": "pending",
+      "title": "Waiting for approval",
+      "card": "none",
+      "parts": [
+        {
+          "type": "text",
+          "id": "pendingNote",
+          "text": "Ask the person to read the four words on their screen, in person or on a call. Approve only if they match.",
+          "style": "subhead"
+        }
+      ]
+    },
+    {
+      "id": "pending-sample-1",
+      "gap": 12,
+      "card": "glass",
+      "parts": [
+        {
+          "type": "text",
+          "id": "pendingName-sample-1",
+          "text": "Alex's iPhone",
+          "style": "headline",
+          "symbol": "iphone"
+        },
+        {
+          "type": "text",
+          "id": "pendingWords-sample-1",
+          "gap": 12,
+          "text": "pasta tomato cookie stool",
+          "style": "headline",
+          "label": "Words",
+          "labelWidth": 96
+        },
+        {
+          "type": "text",
+          "id": "pendingUser-sample-1",
+          "gap": 10,
+          "text": "alex",
+          "style": "subhead",
+          "label": "User",
+          "labelWidth": 96
+        },
+        {
+          "type": "text",
+          "id": "pendingTo-sample-1",
+          "gap": 6,
+          "text": "no email (a sample device)",
+          "style": "subhead",
+          "label": "Code sent to",
+          "labelWidth": 96
+        },
+        {
+          "type": "text",
+          "id": "pendingModel-sample-1",
+          "gap": 6,
+          "text": "iPhone 17 · iOS 27.1 · Navinx 1.0",
+          "style": "subhead",
+          "label": "Device",
+          "labelWidth": 96
+        },
+        {
+          "type": "text",
+          "id": "pendingApple-sample-1",
+          "gap": 6,
+          "text": "Yes",
+          "style": "subhead",
+          "label": "Apple says genuine",
+          "labelWidth": 96
+        },
+        {
+          "type": "text",
+          "id": "pendingFrom-sample-1",
+          "gap": 6,
+          "text": "an unknown address, your home network",
+          "style": "subhead",
+          "label": "From",
+          "labelWidth": 96
+        },
+        {
+          "type": "text",
+          "id": "pendingWhen-sample-1",
+          "gap": 6,
+          "text": "14 Nov, 14:50",
+          "style": "subhead",
+          "label": "When",
+          "labelWidth": 96
+        },
+        {
+          "type": "button",
+          "id": "approve-sample-1",
+          "gap": 14,
+          "label": "Approve",
+          "style": "prominent",
+          "action": {
+            "id": "approve:sample-1"
+          }
+        },
+        {
+          "type": "button",
+          "id": "deny-sample-1",
+          "label": "Deny",
+          "style": "bordered",
+          "action": {
+            "id": "deny:sample-1"
+          }
+        }
+      ]
+    },
+    {
+      "id": "invites",
+      "title": "Invites waiting",
+      "gap": 28,
+      "card": "glass",
+      "parts": [
+        {
+          "type": "row",
+          "id": "invite-riley",
+          "title": "riley",
+          "lines": 2,
+          "subtitle": "Home network · to no email (a sample device) · until 15 Nov, 14:00",
+          "button": {
+            "id": "cancel-riley",
+            "label": "Cancel",
+            "style": "bordered",
+            "action": {
+              "id": "cancel:riley"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
