@@ -1017,3 +1017,28 @@ private final class StarredStub: HTTPTransport, @unchecked Sendable {
         withExtendedLifetime(downloader) {}
     }
 }
+
+/// N88: a 2xx answer that is the server's error, not the song, is refused and never saved.
+@Suite struct DownloadRefusalTests {
+    private func file(_ text: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "refusal-\(UUID().uuidString)")
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    @Test func aJSONOrXMLAnswerIsRefused() throws {
+        let body = try file("{}")
+        #expect(DownloadError.refusal(mimeType: "application/json", file: body) != nil)
+        #expect(DownloadError.refusal(mimeType: "text/xml", file: body) != nil)
+    }
+
+    @Test func aSubsonicErrorUnderAnotherTypeIsRefused() throws {
+        let body = try file(#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"no file"}}}"#)
+        #expect(DownloadError.refusal(mimeType: "application/octet-stream", file: body) == .notAudio("no file"))
+    }
+
+    @Test func aSongIsKept() throws {
+        let body = try file("fLaC and the rest of a song")
+        #expect(DownloadError.refusal(mimeType: "audio/flac", file: body) == nil)
+    }
+}

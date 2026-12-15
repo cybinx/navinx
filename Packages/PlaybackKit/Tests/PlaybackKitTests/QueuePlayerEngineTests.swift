@@ -266,6 +266,25 @@ import Testing
         #expect(!engine.hasItem)
     }
 
+    /// N88: a song whose bytes aren't audio (Navidrome's 200 with a JSON error) fails for its own sake, and the
+    /// player dropping it isn't its end: the song lined up next doesn't start in its place.
+    @Test func aSongThatIsNotAudioStopsThere() async throws {
+        let (engine, log) = makeEngine()
+        let directory = FileManager.default.temporaryDirectory.appending(path: "EngineTests", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let reply = directory.appending(path: "\(UUID().uuidString).mp3")
+        try Data(#"{"subsonic-response":{"status":"failed","version":"1.16.1","error":{"code":0,"message":"no such file"}}}"#.utf8)
+            .write(to: reply)
+        engine.load(reply, start: 0, next: try tone(seconds: 1))
+        engine.play()
+        let failed = await eventually(.seconds(10)) {
+            log.events.contains { if case .failed(_, isNetwork: false) = $0 { true } else { false } }
+        }
+        #expect(failed)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!log.contains(.ended) && !log.contains(.advanced))
+    }
+
     @Test func volumeIsThePlayers() throws {
         let (engine, _) = makeEngine()
         engine.volume = 0.25

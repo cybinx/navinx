@@ -1,19 +1,17 @@
 import Foundation
 
-/// The switch for Navinx's own playback engine (N87): off by default, kept in `UserDefaults`. It's read
-/// once, when the player is made, so a change takes effect at the app's next launch.
+/// Which engine plays what (N87; for everyone since N89, D367): Navinx's own engine for what it plays,
+/// today's `CrossfadeEngine` for the rest (MP3/AAC, transcoded streams, crossfade, speeds other than 1×,
+/// other formats), until a later version moves those over too.
 public enum OwnEngineChoice {
-    public static let enabledKey = "own_engine_enabled"
+    /// N87's switch ("New Playback Engine"), gone since N89: a value an earlier build stored is removed.
+    static let retiredSwitchKey = "own_engine_enabled"
 
-    public static func isOn(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: enabledKey)
-    }
-
-    /// The engine the player is made with. Off: today's `CrossfadeEngine`, exactly as before N87. On (the
-    /// iPhone, and the Mac since M17): an `EngineRouter` over today's engine and the own one.
+    /// The engine the player is made with: an `EngineRouter` over today's engine and the own one, on the
+    /// iPhone and the Mac alike.
     @MainActor
     static func makeEngine(defaults: UserDefaults) -> any AudioEngine {
-        guard isOn(defaults) else { return CrossfadeEngine() }
+        defaults.removeObject(forKey: retiredSwitchKey)
         let own = SampleEngine()
         let router = EngineRouter(classic: CrossfadeEngine(), own: own) { plays($0, defaults: defaults) }
         own.onUnplayable = { [weak router] source, start in router?.unplayable(source, start: start) }
@@ -75,6 +73,9 @@ final class EngineRouter: AudioEngine {
     private var heldBufferingEnd = false
     /// Songs the own engine gave back: they stay on today's engine.
     private var refused: Set<URL> = []
+    /// Every song on today's engine from here on (M21, D369: the Mac's AirPlay button routes an `AVPlayer`, never
+    /// the own engine's renderer, so once it's used the Mac keeps to today's engine until it's opened again).
+    private var keepsToClassic = false
 
     /// Song-seconds before the end that the other engine loads the next song, so a stream has time to buffer.
     static let handOverLead: TimeInterval = 10
@@ -103,7 +104,14 @@ final class EngineRouter: AudioEngine {
     }
 
     private func isForOwn(_ source: SongSource) -> Bool {
-        rate == 1 && !refused.contains(source.url) && picks(source)
+        !keepsToClassic && rate == 1 && !refused.contains(source.url) && picks(source)
+    }
+
+    /// M21 (D369): every song on today's engine from now on; the current one moves over where it stands.
+    func keepToClassic() {
+        guard !keepsToClassic else { return }
+        keepsToClassic = true
+        leaveOwnEngine()
     }
 
     /// Whether the active engine can take `source` as its own next song.
@@ -199,9 +207,14 @@ final class EngineRouter: AudioEngine {
         classic.setRate(rate, preservesPitch: preservesPitch)
         own.setRate(rate, preservesPitch: preservesPitch)
         // The own engine plays at normal speed only in this stage.
-        if rate != 1, activeIsOwn, currentSource != nil {
+        if rate != 1 { leaveOwnEngine() }
+    }
+
+    /// The current song, and one lined up for the own engine, go to today's engine.
+    private func leaveOwnEngine() {
+        if activeIsOwn, currentSource != nil {
             moveToClassic(at: own.currentTime ?? 0)
-        } else if rate != 1, let next = foreignNext, !activeIsOwn {
+        } else if let next = foreignNext, !activeIsOwn {
             // Lined up for the own engine: today's takes it after all.
             dropForeign()
             active.setNext(next, crossfade: linedUp?.crossfade)

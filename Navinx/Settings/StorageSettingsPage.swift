@@ -1,3 +1,4 @@
+import PlaybackKit
 import SwiftUI
 
 /// Flutter `SettingsStorageTab`, cut to what this app has (D65): clearing the artwork cache and all
@@ -134,7 +135,9 @@ struct StorageSettingsPage: View {
     /// The artwork cache, plus the system's shared web cache for "all" (Flutter: songs, images, BPMs).
     private func measureCaches() async {
         artworkSize = ArtworkCache.shared.diskUsage
-        totalSize = artworkSize + Int64(URLCache.shared.currentDiskUsage)
+        // N89: with the song heads fetched ahead for the own engine.
+        let heads = await Task.detached { SongHeads.shared.diskUsage }.value
+        totalSize = artworkSize + Int64(URLCache.shared.currentDiskUsage) + heads
     }
 
     private func clearArtwork() {
@@ -146,6 +149,7 @@ struct StorageSettingsPage: View {
     private func clearAll() {
         ArtworkCache.shared.clear()
         URLCache.shared.removeAllCachedResponses()
+        SongHeads.shared.wipe()
         toasts.show("All cache cleared")
         Task { await measureCaches() }
     }

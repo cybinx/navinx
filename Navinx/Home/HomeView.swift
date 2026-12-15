@@ -25,6 +25,8 @@ struct HomeView: View {
     /// Pulls to refresh this session: each moves the rows to a fresh seed (N78, D302).
     @State private var refreshes = 0
     @State private var isPlaybackOpen = false
+    /// The mixes whose row or tile is in sight (N89): their first songs' heads are fetched ahead.
+    @State private var mixesInSight: Set<String> = []
     /// The recap's banner, worked out off the main actor when the library changes (C54).
     @State private var showsRecapBanner = false
     @AppStorage(PinnedPlaylistsModel.showOnHomeKey) private var showsPinnedPlaylists = false
@@ -71,6 +73,8 @@ struct HomeView: View {
                 refreshes += 1
             }
             .keepsBottomRoom()
+            // N89: the first song of each mix in sight, fetched ahead for the own engine.
+            .preloadsHeads(of: feed.mixes.filter { mixesInSight.contains($0.id) }.compactMap(\.songs.first), from: .home)
             .background(Palette.background)
             .safeAreaBar(edge: .top) { chips }
             .navigationTitle("Navinx")
@@ -211,7 +215,9 @@ struct HomeView: View {
             }
             if category.showsPlaylists, !shown.playlists.isEmpty { yourPlaylists(shown.playlists) }
             if category.showsMadeForYou {
-                ForEach(feed.mixes.prefix(4)) { songSection($0.name, $0.songs) }
+                ForEach(feed.mixes.prefix(4)) { mix in
+                    songSection(mix.name, mix.songs).watchedAsMix(mix.id, in: $mixesInSight)
+                }
             }
             if category.showsMusic, !library.artists.isEmpty { artistsYouLove }
         }
@@ -241,6 +247,7 @@ struct HomeView: View {
                     ShortcutTile(title: mix.name, onTap: { play(mix.songs.first, in: mix.songs) }) {
                         AlbumArtwork(coverArt: mix.songs.first?.coverArt, size: 56, cornerRadius: 0)
                     }
+                    .watchedAsMix(mix.id, in: $mixesInSight)
                 }
             } else {
                 ForEach(shown.latestAlbums.prefix(3)) { album in
@@ -346,4 +353,12 @@ struct HomeView: View {
 private struct RecapBannerKey: Hashable {
     let songs: Int
     let synced: Date?
+}
+
+private extension View {
+    /// N89: notes the mix `id` as in sight while this row or tile is.
+    func watchedAsMix(_ id: String, in sight: Binding<Set<String>>) -> some View {
+        onAppear { sight.wrappedValue.insert(id) }
+            .onDisappear { sight.wrappedValue.remove(id) }
+    }
 }

@@ -21,6 +21,9 @@ public final class QueuePlayerEngine: AudioEngine {
     /// The current item, once it failed for the network's sake (N80, D306): the player moving past it isn't the
     /// song ending (C68 loads it again where it stopped).
     private weak var networkFailure: AVPlayerItem?
+    /// The current item, once it failed for any reason (N88): the player moving past it isn't the song ending
+    /// either, so the next song doesn't start in its place (Flutter stops at a failed song).
+    private weak var failedItem: AVPlayerItem?
     private let wallClock = ContinuousClock()
     private lazy var wallStart = wallClock.now
     private var observers: [NSKeyValueObservation] = []
@@ -131,6 +134,7 @@ public final class QueuePlayerEngine: AudioEngine {
         pendingNext = nil
         starvation.reset()
         networkFailure = nil
+        failedItem = nil
         lastReported = nil
         wantsPlay = false
         isSeeking = false
@@ -189,6 +193,7 @@ public final class QueuePlayerEngine: AudioEngine {
         lineUpNextIfDue(now: true)
         guard next != nil else { return }
         networkFailure = nil
+        failedItem = nil
         player.advanceToNextItem()
         currentItemChanged()
     }
@@ -209,6 +214,7 @@ public final class QueuePlayerEngine: AudioEngine {
 
     public func stop() {
         networkFailure = nil
+        failedItem = nil
         release(next)
         release(current)
         next = nil
@@ -379,13 +385,15 @@ public final class QueuePlayerEngine: AudioEngine {
     private func currentItemChanged() {
         let item = player.currentItem
         guard item !== current?.item else { return }
-        if let failed = current?.item, failed === networkFailure || Self.failedForNetwork(failed) {
+        if let failed = current?.item, failed === networkFailure || failed === failedItem || failed.status == .failed {
             // N80 (D306): the player drops an item that failed and moves on, to the song lined up next or to
             // none. Seen on the simulator: a song whose request brought nothing for 9 s failed, the player emptied
             // its queue, and that was taken for the song's end, so the next song started and C68's reload never
             // came. For a network failure the song stays the current one: the player is emptied and stays paused,
             // and the failure (told now if its status change hasn't come yet) leaves the reload to the model.
-            if failed !== networkFailure { fail(failed) }
+            // N88: any other failure too (Navidrome's 200 with a JSON error for a file it can't read, -11850):
+            // taken for the song's end, every song after it failed the same way and the queue ran out in seconds.
+            if failed !== networkFailure, failed !== failedItem { fail(failed) }
             dropAfterNetworkFailure()
             return
         }
@@ -515,14 +523,10 @@ public final class QueuePlayerEngine: AudioEngine {
         StreamFeeder.failedOnNetwork(item.asset)
     }
 
-    /// `item` has failed, for a network reason.
-    private static func failedForNetwork(_ item: AVPlayerItem) -> Bool {
-        item.status == .failed && ((item.error.map(NetworkTrouble.isNetwork) ?? false) || failedOnNetwork(item))
-    }
-
-    /// After a network failure the player has moved on by itself: nothing of it plays, and nothing is told.
+    /// After a failure the player has moved on by itself: nothing of it plays, and nothing is told.
     private func dropAfterNetworkFailure() {
         networkFailure = nil
+        failedItem = nil
         release(next)
         release(current)
         next = nil
@@ -536,6 +540,7 @@ public final class QueuePlayerEngine: AudioEngine {
 
     private func fail(_ message: String, isNetwork: Bool) {
         networkFailure = isNetwork ? current?.item : nil
+        failedItem = current?.item
         wantsPlay = false
         pendingSeek = nil
         player.pause()

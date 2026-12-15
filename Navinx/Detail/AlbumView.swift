@@ -42,6 +42,8 @@ struct AlbumView: View {
         .background(Palette.background)
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        // N89: its first rows' heads fetched ahead for the own engine, after a second here.
+        .preloadsHeads(of: album?.songs ?? [], from: .page)
     }
 
     /// An album the server says is gone shows "Album not found" (Flutter's catch for any failure); a

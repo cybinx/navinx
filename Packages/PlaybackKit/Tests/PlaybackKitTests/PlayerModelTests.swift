@@ -509,12 +509,40 @@ import SubsonicKit
         #expect(rig.engine.nextSongID == "b")
     }
 
-    @Test func addingFurtherBackLeavesTheBufferedNextAlone() throws {
+    /// N88 (D364): Add to Queue plays next, before the rest of the list.
+    @Test func addingToTheQueueLinesItUpNext() throws {
         let rig = try Rig()
         rig.player.playSong(song("a"), playlist: songs("a", "b"))
-        let changes = rig.engine.nextChanges
         rig.player.queueUp(song("c"))
+        #expect(rig.engine.nextSongID == "c")
+        #expect(rig.player.queue.map(\.id) == ["a", "c", "b"])
+    }
+
+    @Test func addingBehindTheQueueLeavesTheBufferedNextAlone() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("a"), playlist: songs("a", "b"))
+        rig.player.queueUp(song("c"))
+        let changes = rig.engine.nextChanges
+        rig.player.queueUp(song("d"))
         #expect(rig.engine.nextChanges == changes)
+        #expect(rig.player.queue.map(\.id) == ["a", "c", "d", "b"])
+    }
+
+    @Test func clearingTheQueueLinesUpTheListAgain() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("a"), playlist: songs("a", "b"))
+        rig.player.queueUp(song("c"))
+        rig.player.clearQueued()
+        #expect(rig.engine.nextSongID == "b")
+    }
+
+    @Test func anotherListKeepsTheQueue() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("a"), playlist: songs("a", "b"))
+        rig.player.queueUp(song("c"))
+        rig.player.playInOrder(songs("x", "y"))
+        #expect(rig.player.queue.map(\.id) == ["x", "c", "y"])
+        #expect(rig.engine.nextSongID == "c")
     }
 
     @Test func addingWithNothingPlayingStartsIt() throws {

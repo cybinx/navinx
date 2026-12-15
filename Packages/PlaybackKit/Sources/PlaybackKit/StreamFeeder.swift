@@ -2,6 +2,7 @@ import AVFoundation
 import DeviceIdentity
 import Foundation
 import ObjectiveC
+import SubsonicKit
 import Synchronization
 import UniformTypeIdentifiers
 
@@ -336,6 +337,12 @@ final class FeedLoad: FeedTaskHandler, @unchecked Sendable {
             finish(URLError(.badServerResponse))
             return .cancel
         }
+        // N88: the server's answer in place of the song (Navidrome's 200 with its JSON error): the song fails
+        // as a bad answer, not the network's, so the player stops on it.
+        guard !SongReply.isNotAudio(mimeType: http.mimeType) else {
+            finish(URLError(.badServerResponse))
+            return .cancel
+        }
         mimeType = http.mimeType
         var length: Int64?
         if http.statusCode == 206 {
@@ -615,6 +622,12 @@ protocol FeedTaskHandler: AnyObject, Sendable {
     func received(_ response: URLResponse) -> URLSession.ResponseDisposition
     func received(_ data: Data)
     func finished(_ error: (any Error)?)
+    /// Whether its answers go to `StreamAnswers` (the app's watch on the server). Not a preload's (N89).
+    var reportsAnswers: Bool { get }
+}
+
+extension FeedTaskHandler {
+    var reportsAnswers: Bool { true }
 }
 
 /// How the fed streams' requests ended, for the app's watch on the server (C73): an answer's HTTP status
@@ -716,7 +729,7 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
         _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        if let http = response as? HTTPURLResponse {
+        if let http = response as? HTTPURLResponse, handlers[ObjectIdentifier(dataTask)]?.reportsAnswers ?? true {
             StreamAnswers.ended(dataTask.originalRequest?.url, status: http.statusCode, failure: nil)
         }
         completionHandler(handlers[ObjectIdentifier(dataTask)]?.received(response) ?? .cancel)
@@ -727,7 +740,9 @@ final class FeedSession: NSObject, URLSessionDataDelegate, FeedConnections, @unc
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        if let error { StreamAnswers.ended(task.originalRequest?.url, failure: error) }
+        if let error, handlers[ObjectIdentifier(task)]?.reportsAnswers ?? true {
+            StreamAnswers.ended(task.originalRequest?.url, failure: error)
+        }
         handlers.removeValue(forKey: ObjectIdentifier(task))?.finished(error)
     }
 }

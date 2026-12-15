@@ -105,6 +105,8 @@ struct PlaylistView: View {
         .navigationBarBackButtonHidden(mode == .reordering)
         // Again when the server comes back or goes (offline mode, or no connection on opening).
         .task(id: account.client != nil) { await load() }
+        // N89: its first rows' heads fetched ahead for the own engine, after a second here.
+        .preloadsHeads(of: playlist?.songs ?? [], from: .page)
         .task(id: account.active) {
             if !DetailLogic.canEdit(seed, username: account.active?.username, isAdmin: false) { isAdmin = await account.isAdmin() }
         }

@@ -5,6 +5,8 @@ import SwiftUI
 /// Flutter `QueueView`: Up Next, with the playing row on glass, past songs dimmed, and handles for
 /// reordering. On arriving, the current song sits right under the top bar. Auto DJ's songs come last,
 /// under "Autoplay", and the ∞ button turns it on and off (C21, D90: Apple Music's Autoplay).
+/// Spotify's sections (N88, D364): "Now Playing", then "Next in Queue" (the user's queue, with Clear) only
+/// while it has songs, then "Up Next" for the rest of what's playing. Each section is reordered within itself.
 struct QueuePage: View {
     let metrics: NowPlayingMetrics
     let isLandscape: Bool
@@ -29,30 +31,39 @@ struct QueuePage: View {
 
     private var list: some View {
         let places = Array(zip(player.playQueue.entryIDs, player.queue).enumerated())
-        let autoplayStart = min(player.playQueue.autoplayStart, places.count)
+        let count = places.count
+        let autoplayStart = min(player.playQueue.autoplayStart, count)
+        // Before the current song: what has played (dimmed). With nothing current, everything is "Up Next".
+        let current = min(max(player.currentIndex, -1), count - 1)
+        let queued = player.playQueue.queuedRange.clamped(to: (current + 1)..<max(autoplayStart, current + 1))
+        // The rest of what's playing (the source), before Auto DJ's songs.
+        let sourceStart = max(queued.upperBound, current + 1)
+        let sourceEnd = max(autoplayStart, sourceStart)
         return ScrollViewReader { proxy in
             List {
-                HStack {
-                    Text("Up Next")
-                        .font(.system(size: 24, weight: .bold))
-                        .foregroundStyle(.white)
-                    Spacer(minLength: 8)
-                    RefillButton()
+                // Each group is reordered within itself.
+                rows(places[..<max(current, 0)], from: 0)
+                if current >= 0 {
+                    heading("Now Playing", id: "nowPlayingHeading", top: current > 0 ? 20 : 0)
+                    rows(places[current...current], from: current)
+                        .moveDisabled(true)
+                    // Gone back with Previous: what played after it comes before the queue (N88).
+                    rows(places[(current + 1)..<queued.lowerBound], from: current + 1)
                 }
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 24, trailing: 4))
-                // Two groups, each reordered within itself: the user's songs, then Auto DJ's.
-                rows(places[..<autoplayStart], from: 0)
-                if autoplayStart < places.count {
-                    Text("Autoplay")
-                        .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(.white)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 20, leading: 8, bottom: 12, trailing: 0))
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("autoplayHeading")
+                if !queued.isEmpty {
+                    heading("Next in Queue", id: "queuedHeading") {
+                        Button("Clear") { player.clearQueued() }
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("clearQueued")
+                    }
+                    rows(places[queued], from: queued.lowerBound)
+                }
+                heading("Up Next", id: "upNextHeading") { RefillButton() }
+                rows(places[sourceStart..<sourceEnd], from: sourceStart)
+                if autoplayStart < count {
+                    heading("Autoplay", id: "autoplayHeading")
                     rows(places[autoplayStart...], from: autoplayStart)
                 }
             }
@@ -73,6 +84,27 @@ struct QueuePage: View {
         // on it, so this moves it the rest of the way.
         .frame(height: metrics.height)
         .offset(y: (metrics.bottom - metrics.top) / 2)
+    }
+
+    /// A section's heading, with `accessory` at its end.
+    private func heading(
+        _ title: String, id: String, top: CGFloat = 20, @ViewBuilder accessory: () -> some View = { EmptyView() }
+    ) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.white)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            accessory()
+        }
+        .id(id)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: top, leading: 8, bottom: 12, trailing: 4))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(id)
+        .moveDisabled(true)
     }
 
     /// The queue's rows from `start` on, reordered among themselves.
@@ -108,11 +140,8 @@ struct QueuePage: View {
 
     private func revealCurrent(_ proxy: ScrollViewProxy) {
         guard player.currentIndex > 0, player.playQueue.entryIDs.indices.contains(player.currentIndex) else { return }
-        // Right under the top bar: `.top` would put it behind, since it ignores the content margin.
-        proxy.scrollTo(
-            player.playQueue.entryIDs[player.currentIndex],
-            anchor: UnitPoint(x: 0.5, y: topBarGap / metrics.height)
-        )
+        // "Now Playing" right under the top bar: `.top` would put it behind, since it ignores the content margin.
+        proxy.scrollTo("nowPlayingHeading", anchor: UnitPoint(x: 0.5, y: topBarGap / metrics.height))
     }
 }
 

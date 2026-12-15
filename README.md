@@ -1,6 +1,6 @@
 # Navinx
 
-Navinx is a free iPhone music player for your own Navidrome or Subsonic server. It supplies no music and has no accounts of its own: you sign in to your server with the login you already have there, and Navinx plays what is on it.
+Navinx is a free iPhone and Mac music player for your own Navidrome or Subsonic server. It supplies no music and has no accounts of its own: you sign in to your server with the login you already have there, and Navinx plays what is on it.
 
 This repository holds the app's source and its website.
 
@@ -62,7 +62,7 @@ The UI tests (`NavinxUITests`, their own scheme) sign in and walk the app agains
 Navinx works with any Navidrome or Subsonic server as it is. A server's owner can also run small services of their own beside it, and Navinx will use them:
 
 - **[Server add-ons](https://cybinx.github.io/navinx/addons/):** a tab of the server's own, made of screens the server sends, for the accounts it chooses. The page is the format, with a complete example add-on.
-- **[Device approval](https://cybinx.github.io/navinx/devices/):** letting in only the iPhones the owner has approved, with a certificate each, issued by the owner's own add-on and checked by their reverse proxy.
+- **[Device approval](https://cybinx.github.io/navinx/devices/):** letting in only the iPhones and Macs the owner has approved, with a certificate each, issued by the owner's own add-on and checked by their reverse proxy.
 
 What any such service does is up to whoever runs it; Navinx only draws the screens it sends and presents the certificate it was given.
 

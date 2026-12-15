@@ -53,7 +53,10 @@ public final class PlayerModel {
     public private(set) var playQueue: PlayQueue
     public private(set) var isPlaying = false
     /// Waiting for audio: a new song loading, or the network falling behind.
-    public private(set) var isLoading = false
+    public private(set) var isLoading = false {
+        // N89: nothing is fetched ahead while the current song is still loading.
+        didSet { if oldValue != isLoading { preloads.hold(isLoading) } }
+    }
     /// Seconds.
     public private(set) var position: TimeInterval = 0
     /// Seconds: the song's listed length until the audio says otherwise.
@@ -124,6 +127,9 @@ public final class PlayerModel {
     /// for a song failed for the network's sake to be loaded again (C68) isn't one.
     @ObservationIgnored public var onAudioWait: (@MainActor (AudioWaitEvent) -> Void)?
 
+    /// The heads of songs likely to start next, for the own engine (N89, D368): the queue's next songs here,
+    /// an open album's or playlist's first rows and Home's mixes from the app's pages.
+    @ObservationIgnored public let preloads = HeadPreloader()
     @ObservationIgnored private let engine: any AudioEngine
     @ObservationIgnored private let store: PlayerStore
     @ObservationIgnored private let now: @MainActor () -> Date
@@ -232,7 +238,7 @@ public final class PlayerModel {
         queueFile: URL? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
-        // Today's `CrossfadeEngine`, unless the own engine's switch is on (N87; off by default).
+        // Navinx's own engine for what it plays, today's `CrossfadeEngine` for the rest (N87; for everyone since N89).
         self.engine = engine ?? OwnEngineChoice.makeEngine(defaults: defaults)
         let store = PlayerStore(
             defaults: defaults,
@@ -248,6 +254,7 @@ public final class PlayerModel {
         refillSource = RefillSettings(defaults: store.defaults).mode
         self.engine.onEvent = { [weak self] event in self?.handle(event) }
         self.engine.setRate(1, preservesPitch: true)
+        preloads.streamURL = { [weak self] in self?.ownEngineStream(for: $0) }
     }
 
     // MARK: Accounts
@@ -260,6 +267,8 @@ public final class PlayerModel {
         if self.profileID != profileID {
             self.profileID = profileID
             recentRefills = []
+            preloads.reset()
+            SongHeads.shared.use(profile: profileID)
             restoreQueue(profileID: profileID)
         } else {
             // The same server on another address (home, away): the song lined up next is lined up
@@ -315,6 +324,10 @@ public final class PlayerModel {
         ratingWrites = [:]
         favoriteWrites = [:]
         engine.stop()
+        // N89: the heads fetched ahead go with the server (a sign-out, another server).
+        preloads.reset()
+        SongHeads.shared.use(profile: nil)
+        SongHeads.shared.wipe()
         saveTask?.cancel()
         // A flush under way keeps what fails for its own server; the next sign-in flushes its own.
         flushTask?.cancel()
@@ -357,12 +370,13 @@ public final class PlayerModel {
         if let playlist {
             endRadio()
             dropRefillFetch()
-            playQueue.load(playlist, startIndex: startIndex ?? playlist.firstIndex { $0.id == song.id } ?? 0)
+            // A new source keeps the user's queue (N88).
+            playQueue.load(playlist, startIndex: startIndex ?? playlist.firstIndex { $0.id == song.id } ?? 0, keepingQueue: true)
         } else if let index = startIndex ?? queue.firstIndex(where: { $0.id == song.id }) {
             playQueue.move(to: index)
         } else {
             dropRefillFetch()
-            playQueue.load([song])
+            playQueue.load([song], keepingQueue: true)
         }
         startCurrent(autoplay: true, at: initialPosition)
         sendHeldScrobbles()
@@ -384,7 +398,7 @@ public final class PlayerModel {
         retireCurrent()
         endRadio()
         dropRefillFetch()
-        playQueue.loadInOrder(songs)
+        playQueue.loadInOrder(songs, keepingQueue: true)
         store.isShuffled = false
         startCurrent(autoplay: true)
         sendHeldScrobbles()
@@ -396,7 +410,7 @@ public final class PlayerModel {
         retireCurrent()
         endRadio()
         dropRefillFetch()
-        playQueue.loadShuffled(songs)
+        playQueue.loadShuffled(songs, keepingQueue: true)
         store.isShuffled = true
         startCurrent(autoplay: true)
         sendHeldScrobbles()
@@ -509,11 +523,11 @@ public final class PlayerModel {
             isSkippingToNext = false
             if movedNothing {
                 retireCurrent(.next)
-                go(to: index, autoplay: isPlaying)
+                go(to: index, autoplay: isPlaying, startingOver: index < currentIndex)
             }
         } else {
             retireCurrent(.next)
-            go(to: index, autoplay: isPlaying)
+            go(to: index, autoplay: isPlaying, startingOver: index < currentIndex)
         }
     }
 
@@ -565,29 +579,42 @@ public final class PlayerModel {
 
     // MARK: Changing the queue
 
-    /// Adds to the end of the queue. With nothing playing, it starts playing.
+    /// Add to Queue: to the end of the user's queue, which plays next whatever is playing (N88, D364). With
+    /// nothing playing, the songs become the list and start playing.
     public func queueUp(_ song: Song) {
         queueUpAll([song])
     }
 
     public func queueUpAll(_ songs: [Song]) {
         guard !songs.isEmpty else { return }
-        let wasEmpty = currentSong == nil || isPlaceholder
-        if isPlaceholder { dropPlaceholder() }
-        playQueue.append(songs)
-        if wasEmpty {
-            startCurrent(autoplay: true)
-        } else {
-            refreshNext()
-            scheduleSave()
-        }
+        addSongs { $0.enqueue(songs) }
     }
 
-    /// Plays straight after the current song. With nothing playing, it starts playing.
+    /// Play Next: at the top of the user's queue (N88, D364). With nothing playing, it starts playing.
     public func queueUpNext(_ song: Song) {
+        queueUpNextAll([song])
+    }
+
+    /// Play Next for several songs: at the top of the user's queue, in their own order (N88).
+    public func queueUpNextAll(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        addSongs { $0.insertNext(songs) }
+    }
+
+    /// The queue page's Clear on "Next in Queue" (N88): the songs waiting in the user's queue go; the current
+    /// song plays on and the list carries on after it.
+    public func clearQueued() {
+        guard playQueue.removeQueued() > 0 else { return }
+        refreshNext()
+        scheduleSave()
+    }
+
+    /// Songs added to the queue by `change`. Into an empty queue (or over the kept song) they're the list and
+    /// start playing, as `PlayQueue` makes them with nothing current.
+    private func addSongs(_ change: (inout PlayQueue) -> Void) {
         let wasEmpty = currentSong == nil || isPlaceholder
         if isPlaceholder { dropPlaceholder() }
-        playQueue.insertNext(song)
+        change(&playQueue)
         if wasEmpty {
             startCurrent(autoplay: true)
         } else {
@@ -785,7 +812,7 @@ public final class PlayerModel {
         clearSleepTimer()
         pausedByUser = true
         if let index = playQueue.indexAfterEnd(repeat: repeatMode) {
-            playQueue.move(to: index)
+            playQueue.move(to: index, startingOver: index < currentIndex)
             startCurrent(autoplay: false)
         } else {
             finishQueue()
@@ -1013,7 +1040,9 @@ public final class PlayerModel {
             retireCurrent(isSkippingToNext ? .next : .ended)
             isSkippingToNext = false
             hasFailed = false
-            if let index = playQueue.indexAfterEnd(repeat: repeatMode) { playQueue.move(to: index) }
+            if let index = playQueue.indexAfterEnd(repeat: repeatMode) {
+                playQueue.move(to: index, startingOver: index < currentIndex)
+            }
             queuedNextID = nil
             queuedCrossfade = nil
             adoptCurrent()
@@ -1036,7 +1065,7 @@ public final class PlayerModel {
             } else if let index = playQueue.indexAfterEnd(repeat: repeatMode) {
                 // Gapless is off, or the next song couldn't be lined up. A song that ends while a
                 // pause fades out (C19) lines up the next one paused, as the user asked.
-                playQueue.move(to: index)
+                playQueue.move(to: index, startingOver: index < currentIndex)
                 startCurrent(autoplay: !pausedByUser)
             } else {
                 endOfQueue()
@@ -1121,9 +1150,10 @@ public final class PlayerModel {
 
     // MARK: Moving between songs
 
-    private func go(to index: Int, autoplay: Bool) {
+    /// `startingOver`: a forward move back to the start (Repeat All), which leaves out the played queued songs.
+    private func go(to index: Int, autoplay: Bool, startingOver: Bool = false) {
         retireCurrent()
-        playQueue.move(to: index)
+        playQueue.move(to: index, startingOver: startingOver)
         startCurrent(autoplay: autoplay)
     }
 
@@ -1148,7 +1178,7 @@ public final class PlayerModel {
         guard let source = streamSource(for: song) else {
             // Offline, a song that isn't downloaded is skipped (C10).
             if let index = nextPlayableIndex() {
-                playQueue.move(to: index)
+                playQueue.move(to: index, startingOver: index < currentIndex)
                 startCurrent(autoplay: autoplay)
                 return
             }
@@ -1231,7 +1261,7 @@ public final class PlayerModel {
     private func moveOnAfterWait() {
         isLoading = false
         if let index = playQueue.indexAfterEnd(repeat: repeatMode) {
-            playQueue.move(to: index)
+            playQueue.move(to: index, startingOver: index < currentIndex)
             startCurrent(autoplay: !pausedByUser && !resumesAfterInterruption)
         } else {
             finishQueue()
@@ -1256,7 +1286,8 @@ public final class PlayerModel {
         isPlaying = false
         isLoading = false
         isBuffering = false
-        playQueue.move(to: 0)
+        // The source's first song: queued songs that have played don't start over (N88).
+        playQueue.move(to: playQueue.restartIndex ?? 0, startingOver: true)
         adoptCurrent(refillsQueue: false)
         onNowPlayingChange?()
     }
@@ -1304,6 +1335,7 @@ public final class PlayerModel {
 
     /// Lines up the right next song, if it has changed.
     private func refreshNext() {
+        noteQueueForPreloading()
         guard engine.hasItem else { return }
         let next = nextPlace()
         guard next?.id != queuedNextID || next?.crossfade != queuedCrossfade else { return }
@@ -1311,6 +1343,7 @@ public final class PlayerModel {
     }
 
     private func lineUp(_ next: (id: UUID, source: SongSource, crossfade: Crossfade?)?) {
+        noteQueueForPreloading()
         engine.setNext(next?.source, crossfade: next?.crossfade)
         queuedNextID = next?.id
         queuedNextURL = next?.source.url
@@ -1322,7 +1355,8 @@ public final class PlayerModel {
         let count = playQueue.count
         guard count > 1, currentIndex >= 0 else { return nil }
         let after = Array((currentIndex + 1)..<count)
-        let candidates = repeatMode == .all ? after + Array(0..<currentIndex) : after
+        // Wrapping starts the source over: queued songs that have played don't come back (N88).
+        let candidates = repeatMode == .all ? after + (0..<currentIndex).filter { !playQueue.wasQueued(at: $0) } : after
         // Taken once: `queue` copies the whole queue each time it's read.
         let songs = queue
         return candidates.first { streamSource(for: songs[$0]) != nil }
@@ -1341,6 +1375,30 @@ public final class PlayerModel {
             isFile: false, suffix: song.suffix, contentType: song.contentType, stream: options
         )
         return SongSource(url: url, timing: timing)
+    }
+
+    /// M21 (D369): every song on today's `AVPlayer` engine from now on, the current one moved over where it
+    /// stands. The Mac's AirPlay button routes an `AVPlayer` only (Apple routes a sample-buffer renderer on iOS
+    /// and tvOS alone), so the Mac calls this when its AirPlay picker opens.
+    public func keepToSystemPlayer() {
+        (engine as? EngineRouter)?.keepToClassic()
+    }
+
+    // MARK: Fetching ahead (N89)
+
+    /// The queue's next two songs (the user's queue first, N88) go to the preloading.
+    private func noteQueueForPreloading() {
+        preloads.want(playQueue.songs(afterCurrent: PreloadPlace.queue.limit), from: .queue)
+    }
+
+    /// The stream address the own engine would play `song` from, as the player would make it now; nil for
+    /// a song that wouldn't stream on the own engine (downloaded, transcoded, not FLAC, crossfade on, more
+    /// than two channels or 24 bits).
+    func ownEngineStream(for song: Song) -> URL? {
+        guard localFile?(song) == nil, (song.channelCount ?? 2) <= 2, (song.bitDepth ?? 16) <= 24,
+              let source = streamSource(for: song), !source.url.isFileURL,
+              OwnEngineChoice.plays(source, defaults: store.defaults) else { return nil }
+        return source.url
     }
 
     private func applyVolume() {
@@ -1371,7 +1429,9 @@ public final class PlayerModel {
             guard !Task.isCancelled else { return }
             radioTask = nil
             let queued = Set(queue.map(\.id))
-            queueUpAll(similar.filter { !queued.contains($0.id) })
+            // The station's own songs: the list itself, after the user's queue (N88).
+            let found = similar.filter { !queued.contains($0.id) }
+            if !found.isEmpty { addSongs { $0.append(found) } }
         }
     }
 

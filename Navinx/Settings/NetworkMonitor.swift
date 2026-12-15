@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import PlaybackKit
 
 /// Whether the phone is on mobile data, for the streaming quality (C11). Mobile data means a path
 /// over the cellular radio without Wi-Fi; anything else (Wi-Fi, a cable) counts as Wi-Fi. Flutter
@@ -24,6 +25,13 @@ final class NetworkMonitor {
     private(set) var allowsAutomaticDownloads = false
     /// Called on the main actor when `allowsAutomaticDownloads` changes.
     @ObservationIgnored var onAutomaticDownloadsChange: (() -> Void)?
+    /// What the own engine's fetching ahead weighs (N89, D368): the path's Low Data Mode and link quality,
+    /// and Low Power Mode.
+    @ObservationIgnored private(set) var preloadNetwork = PreloadNetwork.offline
+    /// Called on the main actor when `preloadNetwork` changes.
+    @ObservationIgnored var onPreloadNetworkChange: (() -> Void)?
+    @ObservationIgnored private var lastPath: (connected: Bool, automatic: Bool, constrained: Bool, minimal: Bool)?
+    @ObservationIgnored private var powerWatch: (any NSObjectProtocol)?
 
     @ObservationIgnored private let monitor = NWPathMonitor()
 
@@ -32,7 +40,11 @@ final class NetworkMonitor {
             let mobile = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi)
             let connected = path.status == .satisfied
             let automatic = connected && !mobile && !path.isConstrained && !path.isExpensive
+            let constrained = path.isConstrained
+            let minimal = path.linkQuality == .minimal
             Task { @MainActor in
+                self?.lastPath = (connected, automatic, constrained, minimal)
+                self?.updatePreloadNetwork()
                 self?.update(mobile)
                 self?.updateAutomatic(automatic)
                 if let self, self.isConnected != connected {
@@ -43,6 +55,22 @@ final class NetworkMonitor {
             }
         }
         monitor.start(queue: DispatchQueue(label: "NetworkMonitor"))
+        powerWatch = NotificationCenter.default.addObserver(
+            forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePreloadNetwork() }
+        }
+    }
+
+    private func updatePreloadNetwork() {
+        guard let path = lastPath else { return }
+        let fresh = PreloadNetwork(
+            isConnected: path.connected, isUnmetered: path.automatic, isConstrained: path.constrained,
+            isLowPower: ProcessInfo.processInfo.isLowPowerModeEnabled, isLinkMinimal: path.minimal
+        )
+        guard fresh != preloadNetwork else { return }
+        preloadNetwork = fresh
+        onPreloadNetworkChange?()
     }
 
     private func pathChanged(connected: Bool) {

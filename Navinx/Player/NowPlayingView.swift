@@ -170,6 +170,7 @@ struct NowPlayingView: View {
             translation.onFailure = { [toasts] in toasts.show("Translation isn't available for these lyrics") }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-UITestLyricsPage") { scrolledPage = 1 }
+            if ProcessInfo.processInfo.arguments.contains("-UITestQueuePage") { scrolledPage = 2 }
             #endif
         }
         #if DEBUG

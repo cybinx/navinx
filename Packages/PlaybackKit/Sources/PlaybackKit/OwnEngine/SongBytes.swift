@@ -1,4 +1,5 @@
 import Foundation
+import SubsonicKit
 
 /// A song's bytes for Navinx's own engine (N87): a downloaded file, or a stream fetched by range over the
 /// app's own session (`FeedSession`: the device's certificate, HTTP/3 and the knock where a server takes
@@ -19,6 +20,9 @@ final class SongBytes: @unchecked Sendable {
         case refused(String)
         /// The stream comes whole only, with no length (the server is transcoding it): not for this engine.
         case wholeOnly
+        /// The head this store started from (N89) isn't the server's song any more (another length): it's
+        /// thrown away, and the song starts again from the server's bytes.
+        case staleHead
         /// The file can't be opened or read.
         case file
         case closed
@@ -30,6 +34,7 @@ final class SongBytes: @unchecked Sendable {
     private let retry: FeedRetry
     private let queue: DispatchQueue
     private let now: @Sendable () -> Date
+    private let heads: SongHeads?
 
     // Under `lock`.
     private let lock = NSLock()
@@ -43,6 +48,9 @@ final class SongBytes: @unchecked Sendable {
     private var wanted: Int64?
     private var bytesPerSecond = 0.0
     private var requestStarts: [Int64] = []
+    /// It started from a head fetched ahead (N89), not yet checked against the server's answer.
+    private var headUnchecked = false
+    private var seededLength: Int64 = 0
 
     // On `queue` only.
     private var fetch: ByteFetch?
@@ -54,13 +62,15 @@ final class SongBytes: @unchecked Sendable {
 
     init(
         url: URL, connections: any FeedConnections = FeedSession.shared, retry: FeedRetry = .standard,
-        queue: DispatchQueue = StreamFeeder.queue, now: @escaping @Sendable () -> Date = { Date() }
+        queue: DispatchQueue = StreamFeeder.queue, now: @escaping @Sendable () -> Date = { Date() },
+        heads: SongHeads? = .shared
     ) {
         self.url = url
         self.connections = connections
         self.retry = retry
         self.queue = queue
         self.now = now
+        self.heads = heads
         isFile = url.isFileURL
         if isFile {
             descriptor = open(url.path, O_RDONLY)
@@ -75,8 +85,25 @@ final class SongBytes: @unchecked Sendable {
             let path = FileManager.default.temporaryDirectory.appending(path: "navinx-song-\(UUID().uuidString)").path
             descriptor = open(path, O_RDWR | O_CREAT | O_EXCL, 0o600)
             if descriptor >= 0 { unlink(path) } else { failure = .file }
+            if descriptor >= 0, let head = heads?.head(for: url) { seed(with: head) }
         }
     }
+
+    /// N89: the song's head, fetched ahead, is here before anyone reads; the rest is asked for at once, from
+    /// where it ends. The server's first answer checks it (`received`).
+    private func seed(with head: SongHeads.Head) {
+        let wrote = head.bytes.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, head.bytes.count, 0) }
+        guard wrote == head.bytes.count, wrote > 0 else { return }
+        ranges = [0..<Int64(wrote)]
+        total = head.total
+        headUnchecked = true
+        seededLength = Int64(wrote)
+        wanted = Int64(wrote)
+        queue.async { self.steer() }
+    }
+
+    /// How many bytes it started with from a head fetched ahead (N89); 0 for none.
+    var headLength: Int64 { lock.withLock { seededLength } }
 
     deinit {
         if descriptor >= 0 { Darwin.close(descriptor) }
@@ -119,8 +146,10 @@ final class SongBytes: @unchecked Sendable {
     /// Starts fetching from the beginning with nobody reading yet (the song lined up next).
     func warmUp() {
         let needed = lock.withLock { () -> Bool in
-            guard !isFile, failure == nil, wanted == nil, covering(0) == nil else { return false }
-            wanted = 0
+            // From the first missing byte: after a head fetched ahead (N89), from where it ends.
+            let from = covering(0)?.upperBound ?? 0
+            guard !isFile, failure == nil, wanted == nil, total.map({ from < $0 }) ?? true else { return false }
+            wanted = from
             return true
         }
         if needed { queue.async { self.steer() } }
@@ -334,6 +363,12 @@ final class SongBytes: @unchecked Sendable {
             source.answeredByGateway = true
             return .cancel
         }
+        if (200..<300).contains(http.statusCode), SongReply.isNotAudio(mimeType: http.mimeType) {
+            // N88: the server's answer in place of the song (Navidrome's 200 with its JSON error for a file it
+            // can't read). A failure of the song's own, not the network's, and not a song for the other engine.
+            fail(.refused("The server sent no audio (\(http.mimeType ?? "unknown"))"))
+            return .cancel
+        }
         var length: Int64?
         if http.statusCode == 206 {
             // A part must say where it starts (the byte asked for) and the whole length (C49).
@@ -355,14 +390,31 @@ final class SongBytes: @unchecked Sendable {
             fail(.refused("HTTP \(http.statusCode)"))
             return .cancel
         }
-        let isSameSong = lock.withLock { () -> Bool in
-            if let total { return total == length }
+        enum Check { case same, other, staleHead }
+        let check = lock.withLock { () -> Check in
+            if let total, total != length {
+                guard headUnchecked else { return .other }
+                // N89: the head fetched ahead is of another file than the server's now. Nothing of it may be
+                // read any more.
+                ranges = []
+                self.total = length
+                headUnchecked = false
+                return .staleHead
+            }
             total = length
-            return true
+            headUnchecked = false
+            return .same
         }
-        // A new try must be for the same song: another length would play as another song.
-        guard isSameSong else {
+        switch check {
+        case .same:
+            break
+        case .other:
+            // A new try must be for the same song: another length would play as another song.
             fail(.refused("another length"))
+            return .cancel
+        case .staleHead:
+            heads?.discard(for: url)
+            fail(.staleHead)
             return .cancel
         }
         source.answeredAt = now()

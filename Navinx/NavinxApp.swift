@@ -88,6 +88,9 @@ struct NavinxApp: App {
         downloads.onProfileChange = { smartDownloads.serverChanged() }
         downloads.onPlaylistChanged = { smartDownloads.playlistChanged(songs: $0, old: $1) }
         network.onAutomaticDownloadsChange = { smartDownloads.networkChanged() }
+        // The own engine's song heads fetched ahead (N89, D368), by what the network allows.
+        player.preloads.network = { network.preloadNetwork }
+        network.onPreloadNetworkChange = { player.preloads.networkChanged() }
         account.onMessage = { toasts.show($0) }
         // A streamed song waiting long for its sound, or a request answered late: one toast, then quiet for
         // ten minutes (C76).

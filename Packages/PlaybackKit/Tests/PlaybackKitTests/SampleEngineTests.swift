@@ -355,6 +355,20 @@ import Testing
         #expect(!router.isOnOwnEngine)
     }
 
+    /// M21 (D369): the Mac's AirPlay picker opened: today's engine for this song and every later one.
+    @Test func keepingToTodaysEngineMovesTheSongAndKeepsTheRest() {
+        let (router, classic, own, _) = makeRouter()
+        router.load(flac, start: 0, next: flac2)
+        router.play()
+        own.clock = 17
+        router.keepToClassic()
+        #expect(!router.isOnOwnEngine)
+        #expect(classic.loadedSources == [flac] && classic.loadStarts == [17] && classic.isPlaying)
+        #expect(classic.nextSource == flac2)
+        router.load(flac2, start: 0, next: nil)
+        #expect(!router.isOnOwnEngine)
+    }
+
     @Test func aSongGivenBackMovesToTodaysEngineAndStaysThere() {
         let (router, classic, own, _) = makeRouter()
         router.load(flac, start: 5, next: flac2)
@@ -381,18 +395,18 @@ import Testing
         #expect(classic.loadedSources == [flac2])
     }
 
-    @Test func theSwitchAndItsRule() throws {
-        let suite = "n87.\(UUID().uuidString)"
+    @Test func theOwnEngineForEveryoneAndItsRule() throws {
+        let suite = "n89.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(!OwnEngineChoice.isOn(defaults))
-        #expect(OwnEngineChoice.makeEngine(defaults: defaults) is CrossfadeEngine)
+        // N87's switch, stored off by an earlier build: the own engine all the same, and the value goes.
+        defaults.set(false, forKey: OwnEngineChoice.retiredSwitchKey)
+        #expect(OwnEngineChoice.makeEngine(defaults: defaults) is EngineRouter)
+        #expect(defaults.object(forKey: OwnEngineChoice.retiredSwitchKey) == nil)
         #expect(OwnEngineChoice.plays(flac, defaults: defaults))
         #expect(!OwnEngineChoice.plays(mp3, defaults: defaults))
         #expect(!OwnEngineChoice.plays(SongSource(url: flac.url, timing: .precise), defaults: defaults))
         defaults.set(4, forKey: CrossfadeSettings.secondsKey)
         #expect(!OwnEngineChoice.plays(flac, defaults: defaults))
-        defaults.set(true, forKey: OwnEngineChoice.enabledKey)
-        #expect(OwnEngineChoice.makeEngine(defaults: defaults) is EngineRouter)
     }
 }

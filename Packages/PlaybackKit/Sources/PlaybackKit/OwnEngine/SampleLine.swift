@@ -21,11 +21,14 @@ struct PlayTrouble: Error, Sendable, Equatable {
     /// Not for this engine at all (not FLAC after all, a transcoded stream, more than two channels): the
     /// system's player takes the song.
     var isUnplayable = false
+    /// A head fetched ahead didn't match the server's song (N89): the song starts again without it.
+    var isStaleHead = false
 
-    init(message: String, isNetwork: Bool = false, isUnplayable: Bool = false) {
+    init(message: String, isNetwork: Bool = false, isUnplayable: Bool = false, isStaleHead: Bool = false) {
         self.message = message
         self.isNetwork = isNetwork
         self.isUnplayable = isUnplayable
+        self.isStaleHead = isStaleHead
     }
 
     init(_ error: any Error) {
@@ -36,6 +39,7 @@ struct PlayTrouble: Error, Sendable, Equatable {
             switch trouble {
             case .network(let message): self.init(message: message, isNetwork: true)
             case .wholeOnly: self.init(message: "The stream isn't the file itself", isUnplayable: true)
+            case .staleHead: self.init(message: "The song changed on the server", isStaleHead: true)
             case .refused(let message): self.init(message: message)
             case .file: self.init(message: "The file can't be read")
             case .closed: self.init(message: "Playback stopped")

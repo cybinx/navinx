@@ -74,12 +74,14 @@ private func ids(_ queue: PlayQueue) -> [String] { queue.songs.map(\.id) }
 @Suite struct PlayQueueShuffleTests {
     private let list = songs("a", "b", "c", "d", "e", "f", "g", "h")
 
+    /// N88 (D364): the songs before the current one stay where they are; only those after it are mixed.
     @Test func shuffleKeepsTheCurrentSongAndEverySong() {
         var queue = PlayQueue()
         queue.load(list, startIndex: 3)
         queue.setShuffle(true)
         #expect(queue.current?.id == "d")
-        #expect(queue.currentIndex == 0)
+        #expect(queue.currentIndex == 3)
+        #expect(Array(ids(queue).prefix(3)) == ["a", "b", "c"])
         #expect(Set(ids(queue)) == Set(list.map(\.id)))
         #expect(queue.count == list.count)
     }

@@ -1,12 +1,14 @@
 import DeviceIdentity
 import Foundation
+import SubsonicKit
 import UIKit
 
 /// Fetches one file to disk. Behind a protocol so tests can run the queue without a network, as a
 /// background session's requests can't be stubbed.
 nonisolated protocol DownloadTransport: Sendable {
     /// Writes `url`'s body to `destination`, replacing anything there. Throws on a network error,
-    /// a non-2xx answer, or cancellation (leaving nothing of its own at `destination`).
+    /// a non-2xx answer, an answer that isn't audio (N88), or cancellation (leaving nothing of its own at
+    /// `destination`).
     func download(from url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws
     /// The same, kept off mobile data, Low Data Mode and personal hotspots when `wifiOnly` (Smart
     /// Downloads, C37), even while the app is in the background: such a task waits for Wi-Fi.
@@ -33,6 +35,19 @@ nonisolated enum DownloadError: Error, Equatable {
     case badStatus(Int)
     case tooSmall
     case noServer
+    /// The server's answer in place of the song (N88): Navidrome's 200 with its JSON error for a file it can't
+    /// read. Never saved as the song.
+    case notAudio(String)
+
+    /// Whether a 2xx answer is the server's error rather than the song: its content type (JSON, XML, a web
+    /// page), or a small body that is a Subsonic error. Nil when it's the song.
+    static func refusal(mimeType: String?, file: URL) -> DownloadError? {
+        if SongReply.isNotAudio(mimeType: mimeType) { return .notAudio(mimeType ?? "") }
+        // A Subsonic error is a few hundred bytes; a song never this small.
+        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= 16_384,
+              let head = try? Data(contentsOf: file), let message = SongReply.serverError(in: head) else { return nil }
+        return .notAudio(message)
+    }
 }
 
 /// The system's background downloads (Flutter downloaded in the app, and kept the screen on for it).
@@ -305,6 +320,9 @@ nonisolated final class BackgroundDownloader: NSObject, DownloadTransport, URLSe
         var placed = false
         if !(200..<300).contains(status) {
             failure = DownloadError.badStatus(status)
+        } else if let refusal = DownloadError.refusal(mimeType: downloadTask.response?.mimeType, file: location) {
+            // Counted as a failed download, as a bad status is: nothing is saved (N88).
+            failure = refusal
         } else if let description = downloadTask.taskDescription {
             // The file must move before this returns.
             let destination = self.destination(description: description)

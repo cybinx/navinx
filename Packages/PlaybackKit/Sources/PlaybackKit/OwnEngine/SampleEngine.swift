@@ -8,9 +8,8 @@ import Foundation
 /// output that keeps buffered AirPlay 2 and CarPlay. It starts as the bytes arrive, seeks by byte range to
 /// the exact sample, and joins the next song sample after sample (gapless).
 ///
-/// Behind a switch that is off by default (`OwnEngineChoice`); `EngineRouter` picks, song by song,
-/// between this and today's `CrossfadeEngine`, which stays the default and takes everything this stage
-/// doesn't play. It reports the same events as `QueuePlayerEngine`, with the same meaning.
+/// `EngineRouter` picks, song by song, between this and today's `CrossfadeEngine`, which takes everything
+/// this stage doesn't play (N89: the own engine for everyone, D367). It reports the same events as `QueuePlayerEngine`, with the same meaning.
 ///
 /// Not here yet (the router keeps such songs on today's engine): any format but FLAC, crossfade (one
 /// renderer can't overlap two songs; a later stage mixes them), speeds other than 1.
@@ -131,6 +130,8 @@ public final class SampleEngine: AudioEngine {
     private(set) var systemFlushCount = 0
     /// Each request the current song's bytes took, by its first byte (the live check).
     var currentRequests: [Int64] { current?.song.bytes.requests ?? [] }
+    /// How many of the current song's bytes came from a head fetched ahead (N89; the live check).
+    var currentHeadLength: Int64 { current?.song.bytes.headLength ?? 0 }
 
     // MARK: Commands
 
@@ -415,6 +416,10 @@ public final class SampleEngine: AudioEngine {
             }
         case .failed(let mine, let trouble):
             guard mine == generation, let current else { return }
+            if trouble.isStaleHead {
+                startAgainWithoutStaleHeads()
+                return
+            }
             if trouble.isUnplayable, let onUnplayable {
                 onUnplayable(current.source, currentTime ?? heldPosition)
                 return
@@ -438,6 +443,28 @@ public final class SampleEngine: AudioEngine {
                 settle()
                 begin(current, at: currentTime ?? heldPosition)
             }
+        }
+    }
+
+    /// N89: a head fetched ahead turned out to be of another file than the server's (it's thrown away): the
+    /// song it belonged to gets fresh bytes from the server. The current song starts again from its top; a song
+    /// lined up next is lined up again, and the current one goes on from where it is.
+    private func startAgainWithoutStaleHeads() {
+        settle()
+        guard let current else { return }
+        if let next = nextLoaded, next.song.bytes.trouble == .staleHead {
+            let fresh = LoadedSong(next.source, connections: connections)
+            nextLoaded = fresh
+            next.song.bytes.close()
+            fresh.song.bytes.warmUp()
+        }
+        if current.song.bytes.trouble == .staleHead {
+            let fresh = LoadedSong(current.source, connections: connections)
+            current.song.bytes.close()
+            self.current = fresh
+            begin(fresh, at: 0)
+        } else {
+            begin(current, at: currentTime ?? heldPosition)
         }
     }
 
