@@ -2,8 +2,8 @@ import os
 
 private let chromeLog = Logger(subsystem: "com.cybinx.navinx.app", category: "chrome")
 
-// The mini-player's gate (C41, D149, the user's design: "after the fix the animation cannot be ran until it
-// has already completed").
+// The mini-player's gate (C41, D149: the animation cannot run again until it
+// has completed).
 //
 // Once a fold or an unfold of the mini-player has started, whoever started it, no other may start until it
 // has completed and a short settle time has passed. What is asked for meanwhile isn't queued: the gate keeps
@@ -109,8 +109,8 @@ final class ChromeGate {
         return close(kind)
     }
 
-    /// The animation `token` stands for is to turn round mid-way (C87, the owner: "all animations should be
-    /// reversible"; the Duo's drop, which can play back from where it is): the gate stays closed, now for the
+    /// The animation `token` stands for is to turn round mid-way (C87: every animation is
+    /// reversible; the Duo's drop, which can play back from where it is): the gate stays closed, now for the
     /// other kind, and gives the reversal's token (the old one's completion no longer opens it). Nil if `token`
     /// isn't running (completed, settling, or replaced) or already goes that way: then the ask is held as usual.
     func reverse(_ token: Token, to kind: Kind) -> Token? {

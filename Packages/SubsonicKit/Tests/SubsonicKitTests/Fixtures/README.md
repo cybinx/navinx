@@ -39,3 +39,5 @@ read-only. They copy the recorded shape and reuse a few real IDs.
   of the first was confirmed by one live save and read back as `api` (`LivePlayQueueTests`).
 - `getAlbumList2_single.json`: another server sending one object instead of a list, with
   numbers as strings and a numeric ID.
+- `getOpenSubsonicExtensions.json` (N94): recorded from Navidrome 0.64.2 as `api`; nothing personal in it
+  (the server's type and version, and its seven extensions, `transcodeOffset` among them).

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What the app keeps about each profile's enrolment, beside the key and certificate in the Keychain: the
@@ -54,6 +55,13 @@ public struct DeviceRecords: @unchecked Sendable {
         let id = UUID().uuidString
         defaults.set(id, forKey: Self.installKey)
         return id
+    }
+
+    /// `installID` hashed: which install a Missing Music list came from, so that the server keeps one per
+    /// device (N107). A server that approves devices works the same mark out from the id it already has.
+    public var installMark: String {
+        SHA256.hash(data: Data("navinx-missing-v1\n\(installID.lowercased())".utf8))
+            .prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     public func record(for profile: UUID) -> Record {

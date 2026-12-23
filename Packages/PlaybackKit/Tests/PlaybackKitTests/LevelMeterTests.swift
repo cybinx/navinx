@@ -238,13 +238,4 @@ import Testing
         rig.engine.clock = 10.37
         #expect(rig.player.playbackTime == 10.37)
     }
-
-    @Test func theCrossfadeEngineReadsTheSongPlayingNow() {
-        let children = [FakeEngine(), FakeEngine()]
-        let engine = CrossfadeEngine(children: children)
-        #expect(engine.currentTime == nil)
-        children[0].clock = 42
-        children[1].clock = 3
-        #expect(engine.currentTime == 42)
-    }
 }

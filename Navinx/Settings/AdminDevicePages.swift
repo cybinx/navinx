@@ -1,80 +1,7 @@
+import AppCore
 import HubKit
 import SubsonicKit
 import SwiftUI
-
-/// The Admin tab's devices (C115, D294), from the server's add-on (`AdminDevicesClient`): each person's
-/// approved devices, a device's whole record, rename, Revoke, Revoke and Change Password, Remove User and
-/// the history. Navidrome's own account changes (the password, the deletion) are the app's, as the signed-in
-/// administrator (`ServerUsers`, C112's way); the add-on holds no Navidrome login.
-@Observable
-final class AdminDevicesModel: Hashable {
-    enum Load: Equatable {
-        case loading
-        case shown
-        /// No device approval on this server (or not an administrator now): nothing about devices is shown.
-        case absent
-        case failed
-    }
-
-    private(set) var devices: AdminDevices?
-    private(set) var load: Load = .loading
-    /// Bumped when a user is removed, so the Admin tab reads Navidrome's list again.
-    var usersRevision = 0
-    @ObservationIgnored var makeClient: () -> AdminDevicesClient? = { nil }
-
-    /// Whether the server answers for devices (its add-on approves them).
-    var isOffered: Bool { devices != nil }
-
-    func reload() async {
-        guard let client = makeClient() else {
-            if devices == nil { load = .failed }
-            return
-        }
-        if devices == nil { load = .loading }
-        do {
-            devices = try await client.load()
-            load = .shown
-        } catch .refused(let status) where status != 429 && !(500...599).contains(status) {
-            devices = nil
-            load = .absent
-        } catch {
-            if devices == nil { load = .failed }
-        }
-    }
-
-    /// The add-on's answer, or nil when it couldn't be asked or didn't answer.
-    func act(_ action: AdminDeviceAction) async -> AdminActionAnswer? {
-        guard let client = makeClient() else { return nil }
-        return try? await client.act(action)
-    }
-
-    /// The client for the signed-in account at its address in use, sharing the hub's session; nil without a
-    /// signed login for that address.
-    static func client(for client: SubsonicClient?, profile: UUID?, sessions: HubSessions = .shared) -> AdminDevicesClient? {
-        guard let client, let login = client.signedLoginQuery(for: HubClient.rootURL(base: client.baseURL)) else { return nil }
-        let account = HubAccount(
-            baseURL: client.baseURL, username: client.config.username, login: login,
-            loginDigest: HubIdentity(client).account, keys: AppKey.provider(for: profile)
-        )
-        return AdminDevicesClient(account: account, sessions: sessions)
-    }
-
-    static func == (lhs: AdminDevicesModel, rhs: AdminDevicesModel) -> Bool { lhs === rhs }
-    func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
-}
-
-/// A person's page: what it opens with.
-struct AdminPersonRoute: Hashable {
-    let user: ServerUser
-    let model: AdminDevicesModel
-}
-
-/// A device's page: the device, its person when known (the actions need their Navidrome account), the model.
-struct AdminDeviceRoute: Hashable {
-    let deviceID: String
-    let user: ServerUser?
-    let model: AdminDevicesModel
-}
 
 // MARK: - Pieces
 
@@ -136,7 +63,7 @@ private struct AdminDeviceRow: View {
 
     var body: some View {
         SettingsRow(title: device.shownName, subtitle: subtitle, action: open) {
-            SettingsGlyph(device.model.lowercased().hasPrefix("ipad") ? "ipad" : "iphone", colors: gradient(0xFF9500, 0xFFB340))
+            SettingsGlyph(Self.symbol(model: device.model), colors: gradient(0xFF9500, 0xFFB340))
         } trailing: {
             HStack(spacing: 10) {
                 AdminWarningMark(warnings: device.warnings(now: now))
@@ -144,6 +71,14 @@ private struct AdminDeviceRow: View {
             }
         }
         .accessibilityIdentifier("adminDevice-\(device.id)")
+    }
+
+    /// An iPad's, a Mac's (M6: Macs enrol too, their model `Mac16,1` and the like) or an iPhone's.
+    static func symbol(model: String) -> String {
+        let model = model.lowercased()
+        if model.hasPrefix("ipad") { return "ipad" }
+        if model.hasPrefix("mac") { return "laptopcomputer" }
+        return "iphone"
     }
 }
 
@@ -270,7 +205,7 @@ private struct RemoveUserSheet: View {
                 Section {
                     Text("This deletes \(user.name)'s account on your server, revokes all their devices and cancels any open invite. It can't be undone.")
                     TextField("Type \(user.username) to confirm", text: $typed)
-                        .textInputAutocapitalization(.never)
+                        .plainTextEntry()
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("removeUserConfirm")
                 } footer: {
@@ -289,7 +224,7 @@ private struct RemoveUserSheet: View {
                 }
             }
             .navigationTitle("Remove User")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
@@ -298,6 +233,7 @@ private struct RemoveUserSheet: View {
             .onChange(of: typed) { problem = nil }
         }
         .interactiveDismissDisabled(isSending)
+        .sheetSize(width: 440, height: 300)
     }
 
     private func remove() async {
@@ -395,7 +331,8 @@ struct AdminDevicePage: View {
                 facts([
                     device.label != nil ? ("Its own name", device.name) : ("Name", device.name),
                     ("Model", device.model.isEmpty ? "Unknown" : device.model),
-                    ("iOS", device.system.isEmpty ? "Unknown" : device.system),
+                    // A Mac's system reads "macOS 26.1" (M6): its row isn't called "iOS".
+                    (device.system.hasPrefix("macOS") ? "System" : "iOS", device.system.isEmpty ? "Unknown" : device.system),
                     ("Navinx", device.app.isEmpty ? "Unknown" : device.app),
                     ("Words", device.words.joined(separator: " ")),
                     ("Attested by Apple", device.attested ? "Yes" : "No"),
@@ -487,7 +424,7 @@ struct AdminDevicePage: View {
                     .disabled(isSending || account.isOffline)
                     .accessibilityIdentifier("adminRevoke")
                     if confirming == .revoke {
-                        Text("Tap Confirm to revoke. It can't renew; change the password to cut it off at once.")
+                        Text("\(DeviceFacts.pressVerb) Confirm to revoke. It can't renew; change the password to cut it off at once.")
                             .font(.system(size: 13))
                             .foregroundStyle(.red)
                             .fixedSize(horizontal: false, vertical: true)
@@ -508,7 +445,7 @@ struct AdminDevicePage: View {
                                 .padding(10)
                                 .background(Palette.background, in: .rect(cornerRadius: 8))
                                 .accessibilityIdentifier("adminNewPassword")
-                            Text("This signs out all of \(device.user)'s devices, not only this one: each must sign in again with the new password. Send it to them yourself. Tap Confirm to revoke this device and change the password.")
+                            Text("This signs out all of \(device.user)'s devices, not only this one: each must sign in again with the new password. Send it to them yourself. \(DeviceFacts.pressVerb) Confirm to revoke this device and change the password.")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.red)
                                 .fixedSize(horizontal: false, vertical: true)

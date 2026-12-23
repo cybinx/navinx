@@ -1,3 +1,4 @@
+import AppCore
 import ImportKit
 import SwiftUI
 
@@ -95,7 +96,7 @@ struct ImportResultPage: View {
         return playlist.role == .favourites ? "\(songs), as liked songs" : songs
     }
 
-    /// Why the playlists under "NOT READ" weren't read (the owner's words, D259).
+    /// Why the playlists under "NOT READ" weren't read (D259).
     static let followedNote = "Spotify doesn't let apps read playlists you follow but didn't make. Use Spotify Data or Playlist Files for these."
 
     /// The person's own playlists Spotify refused or failed to give.

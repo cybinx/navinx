@@ -1,3 +1,4 @@
+import CoreAudioTypes
 import Foundation
 
 /// What a FLAC file says about itself before its audio (N87): STREAMINFO and SEEKTABLE.
@@ -9,6 +10,10 @@ struct FLACStreamInfo: Sendable, Equatable {
     var totalSamples: Int64 = 0
     var minBlock = 0
     var maxBlock = 0
+    /// The samples in every frame but the last of a file whose frames are numbered (not the samples): what a frame's
+    /// number is counted in. The first frame's own size (`FLACSong`), else the largest: some encoders count the short
+    /// last frame in the smallest (N124).
+    var fixedBlock = 0
     /// The MD5 of the decoded audio, as the encoder wrote it (all zero when it didn't).
     var md5: [UInt8] = []
     /// The byte where the first audio frame starts.
@@ -17,6 +22,13 @@ struct FLACStreamInfo: Sendable, Equatable {
     var seekPoints: [FLACAnchor] = []
 
     var duration: TimeInterval { sampleRate > 0 ? Double(totalSamples) / Double(sampleRate) : 0 }
+    /// What the own engine's feed needs of it (N91, `SongDecoder`).
+    var format: SongFormat {
+        SongFormat(
+            sampleRate: sampleRate, channels: channels, channelLayout: FLACFormat.channelLayout(channels),
+            frameCount: totalSamples
+        )
+    }
     /// No frame is longer than this (twice its samples stored as they are): a "frame" that asks for more
     /// is damage, not a frame.
     var frameLimit: Int { max(64 * 1024, maxBlock * channels * (bitsPerSample + 1) / 8 * 2 + 1024) }
@@ -29,8 +41,7 @@ struct FLACAnchor: Sendable, Equatable {
 }
 
 enum FLACTrouble: Error, Equatable {
-    /// Not a FLAC file, or one this decoder doesn't take (more than two channels, more than 24 bits): the
-    /// song plays through the system's player instead.
+    /// Not a FLAC file, or one this decoder doesn't take (fewer than 8 bits).
     case unplayable(String)
     /// The file stops before what it promised.
     case cutShort
@@ -121,11 +132,13 @@ enum FLACFormat {
             at += 4 + Int64(length)
             if header[0] & 0x80 != 0 { break }
         }
+        info.fixedBlock = info.maxBlock
         guard info.sampleRate > 0, info.maxBlock >= 16, info.minBlock <= info.maxBlock else {
             throw FLACTrouble.unplayable("no STREAMINFO")
         }
-        guard info.channels <= 2 else { throw FLACTrouble.unplayable("\(info.channels) channels") }
-        guard info.bitsPerSample >= 8, info.bitsPerSample <= 24 else {
+        guard SongFormat.wholeRate(Double(info.sampleRate)) != nil else { throw FLACTrouble.unplayable("\(info.sampleRate) Hz") }
+        // Up to 8 channels and 32 bits (N91): all FLAC can hold; fewer than 8 bits isn't read here.
+        guard info.bitsPerSample >= 8, info.bitsPerSample <= 32 else {
             throw FLACTrouble.unplayable("\(info.bitsPerSample) bits")
         }
         info.audioOffset = at
@@ -218,22 +231,38 @@ enum FLACFormat {
         }
         guard header.sampleRate == info.sampleRate, header.channels == info.channels,
               header.bitsPerSample == info.bitsPerSample, header.blockSize <= info.maxBlock else { return .invalid }
-        header.firstSample = isVariable ? number : number * Int64(info.minBlock)
+        header.firstSample = isVariable ? number : number * Int64(info.fixedBlock)
         header.headerBytes = index
         return .header(header)
+    }
+
+    /// FLAC's channel order for `channels`, as Core Audio names it: the layouts the system's own FLAC reading
+    /// gives (checked for 3–8 channels, N91).
+    static func channelLayout(_ channels: Int) -> AudioChannelLayoutTag {
+        switch channels {
+        case 1: kAudioChannelLayoutTag_Mono
+        case 2: kAudioChannelLayoutTag_Stereo
+        case 3: kAudioChannelLayoutTag_WAVE_3_0      // L R C
+        case 4: kAudioChannelLayoutTag_WAVE_4_0_B    // L R, back L R
+        case 5: kAudioChannelLayoutTag_WAVE_5_0_A    // L R C, surround L R
+        case 6: kAudioChannelLayoutTag_WAVE_5_1_A    // L R C LFE, surround L R
+        case 7: kAudioChannelLayoutTag_WAVE_6_1      // L R C LFE, back C, side L R
+        case 8: kAudioChannelLayoutTag_WAVE_7_1      // L R C LFE, back L R, side L R
+        default: kAudioChannelLayoutTag_DiscreteInOrder | AudioChannelLayoutTag(channels)
+        }
     }
 }
 
 /// Decodes FLAC frames one at a time into `planes` (one run of samples per channel). Used by one task at
-/// a time.
+/// a time. The samples are 64-bit (N91): a 32-bit file's side channel and its predictions need more than 32.
 final class FLACFrameReader {
     let info: FLACStreamInfo
-    let planes: [UnsafeMutablePointer<Int32>]
+    let planes: [UnsafeMutablePointer<Int64>]
 
     init(info: FLACStreamInfo) {
         self.info = info
         planes = (0..<info.channels).map { _ in
-            let plane = UnsafeMutablePointer<Int32>.allocate(capacity: info.maxBlock + 32)
+            let plane = UnsafeMutablePointer<Int64>.allocate(capacity: info.maxBlock + 32)
             plane.initialize(repeating: 0, count: info.maxBlock + 32)
             return plane
         }
@@ -264,17 +293,17 @@ final class FLACFrameReader {
             var wasted = 0
             if cursor.read(1) == 1 { wasted = cursor.unary() + 1 }
             bits -= wasted
-            guard bits > 0, bits <= 32 else { return cursor.overran ? .needsMore : .invalid }
+            guard bits > 0, bits <= 33 else { return cursor.overran ? .needsMore : .invalid }
             let out = planes[channel]
             if type == 0 {
-                let value = cursor.readSigned(bits)
+                let value = cursor.readWide(bits)
                 for index in 0..<size { out[index] = value }
             } else if type == 1 {
-                for index in 0..<size { out[index] = cursor.readSigned(bits) }
+                for index in 0..<size { out[index] = cursor.readWide(bits) }
             } else if type >= 8, type <= 12 {
                 let order = type - 8
                 guard order <= size else { return .invalid }
-                for index in 0..<order { out[index] = cursor.readSigned(bits) }
+                for index in 0..<order { out[index] = cursor.readWide(bits) }
                 guard readResidual(&cursor, out, order: order, size: size) else {
                     return cursor.overran ? .needsMore : .invalid
                 }
@@ -282,7 +311,7 @@ final class FLACFrameReader {
             } else if type >= 32 {
                 let order = type - 31
                 guard order <= size else { return .invalid }
-                for index in 0..<order { out[index] = cursor.readSigned(bits) }
+                for index in 0..<order { out[index] = cursor.readWide(bits) }
                 let precision = Int(cursor.read(4)) + 1
                 guard precision != 16 else { return cursor.overran ? .needsMore : .invalid }
                 let shift = Int(cursor.readSigned(5))
@@ -292,19 +321,16 @@ final class FLACFrameReader {
                 guard readResidual(&cursor, out, order: order, size: size) else {
                     return cursor.overran ? .needsMore : .invalid
                 }
-                // Whether a prediction's sum can pass 32 bits.
-                let growth = order > 1 ? Int.bitWidth - (order - 1).leadingZeroBitCount : 0
-                let isWide = bits + precision + growth > 32
                 coefficients.withUnsafeBufferPointer { buffer in
                     if let base = buffer.baseAddress {
-                        restoreLinear(out, base, order: order, shift: shift, size: size, isWide: isWide)
+                        restoreLinear(out, base, order: order, shift: shift, size: size)
                     }
                 }
             } else {
                 return cursor.overran ? .needsMore : .invalid
             }
             if wasted > 0 {
-                for index in 0..<size { out[index] = out[index] << Int32(wasted) }
+                for index in 0..<size { out[index] = out[index] << Int64(wasted) }
             }
             if cursor.overran { return .needsMore }
         }
@@ -333,7 +359,7 @@ final class FLACFrameReader {
     }
 
     @inline(__always)
-    private func readResidual(_ cursor: inout BitCursor, _ out: UnsafeMutablePointer<Int32>, order: Int, size: Int) -> Bool {
+    private func readResidual(_ cursor: inout BitCursor, _ out: UnsafeMutablePointer<Int64>, order: Int, size: Int) -> Bool {
         let method = Int(cursor.read(2))
         guard method < 2 else { return false }
         let parameterBits = method == 0 ? 4 : 5
@@ -351,14 +377,15 @@ final class FLACFrameReader {
             if parameter == escape {
                 let bits = Int(cursor.read(5))
                 for _ in 0..<count {
-                    out[index] = cursor.readSigned(bits)
+                    out[index] = Int64(cursor.readSigned(bits))
                     index += 1
                 }
             } else {
                 for _ in 0..<count {
                     let quotient = UInt32(truncatingIfNeeded: cursor.unary())
                     let folded = (quotient &<< UInt32(parameter)) | cursor.read(parameter)
-                    out[index] = Int32(bitPattern: folded >> 1) ^ -Int32(bitPattern: folded & 1)
+                    // A residual fits 32 bits, whatever the samples' width (FLAC's rule).
+                    out[index] = Int64(Int32(bitPattern: folded >> 1) ^ -Int32(bitPattern: folded & 1))
                     index += 1
                 }
                 if cursor.ranOut { return false }
@@ -368,7 +395,7 @@ final class FLACFrameReader {
     }
 
     @inline(__always)
-    private func restoreFixed(_ samples: UnsafeMutablePointer<Int32>, order: Int, size: Int) {
+    private func restoreFixed(_ samples: UnsafeMutablePointer<Int64>, order: Int, size: Int) {
         switch order {
         case 1:
             for index in 1..<max(1, size) { samples[index] = samples[index] &+ samples[index - 1] }
@@ -390,25 +417,16 @@ final class FLACFrameReader {
         }
     }
 
+    /// In 64 bits throughout: up to 33-bit samples, 15-bit coefficients and order 32 fit with room to spare.
     @inline(__always)
     private func restoreLinear(
-        _ samples: UnsafeMutablePointer<Int32>, _ coefficients: UnsafePointer<Int32>, order: Int, shift: Int, size: Int,
-        isWide: Bool
+        _ samples: UnsafeMutablePointer<Int64>, _ coefficients: UnsafePointer<Int32>, order: Int, shift: Int, size: Int
     ) {
-        if !isWide {
-            let shift = Int32(shift)
-            for index in order..<max(order, size) {
-                var sum: Int32 = 0
-                for step in 0..<order { sum = sum &+ coefficients[step] &* samples[index - 1 - step] }
-                samples[index] = samples[index] &+ (sum &>> shift)
-            }
-        } else {
-            let shift = Int64(shift)
-            for index in order..<max(order, size) {
-                var sum: Int64 = 0
-                for step in 0..<order { sum = sum &+ Int64(coefficients[step]) &* Int64(samples[index - 1 - step]) }
-                samples[index] = samples[index] &+ Int32(truncatingIfNeeded: sum &>> shift)
-            }
+        let shift = Int64(shift)
+        for index in order..<max(order, size) {
+            var sum: Int64 = 0
+            for step in 0..<order { sum = sum &+ Int64(coefficients[step]) &* samples[index - 1 - step] }
+            samples[index] = samples[index] &+ (sum &>> shift)
         }
     }
 }

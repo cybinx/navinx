@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 
 /// Edit Server (D139): the login screen itself, filled in with every detail of a saved login, in a

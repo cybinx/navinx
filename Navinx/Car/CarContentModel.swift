@@ -1,3 +1,4 @@
+import AppCore
 import Foundation
 import Observation
 import PlaybackKit
@@ -48,6 +49,8 @@ final class CarContentModel: CarContent {
     private var pendingLibrary: Task<Void, Never>?
 
     private static let fetchedAge: TimeInterval = 10 * 60
+    /// After a fetch where a list failed: soon asked again, so its page can recover (N109).
+    private static let failedFetchAge: TimeInterval = 20
     private static let newSectionAge: TimeInterval = 60 * 60
 
     /// `services` is the app's (`IntentServices.shared`, registered in `NavinxApp.init`).
@@ -129,7 +132,7 @@ final class CarContentModel: CarContent {
         do {
             mode = try await prepare()
         } catch {
-            return CarPage(title: Self.title(of: destination), sections: [], emptyText: error.message)
+            return CarPage(title: Self.title(of: destination), sections: [], emptyText: error.message, isFailure: true)
         }
         let built = await build(destination, mode: mode, limits: limits)
         if let songs = built.songs { lists[destination] = songs }
@@ -152,7 +155,7 @@ final class CarContentModel: CarContent {
         }
     }
 
-    private var currentSongID: String? { player.currentSong?.id }
+    var currentSongID: String? { player.currentSong?.id }
 
     private func build(_ destination: CarDestination, mode: Mode, limits: CarLimits) async -> CarContentBuilt {
         forgetIfAccountChanged()
@@ -178,12 +181,12 @@ final class CarContentModel: CarContent {
 
         case .playlists:
             let playlists = isOffline ? CarContentPages.offlinePlaylists(downloadsNow) : await library(mode).playlists
-            return CarContentBuilt(page: CarContentPages.playlists(playlists, limits: limits))
+            return CarContentBuilt(page: CarContentPages.playlists(playlists, order: playlistOrder, limits: limits))
 
         case .library:
             let playlists = isOffline ? CarContentPages.offlinePlaylists(downloadsNow) : await library(mode).playlists
             return CarContentBuilt(page: CarContentPages.library(
-                playlists: playlists, downloadedCount: downloads.downloadedIDs.count, limits: limits
+                playlists: playlists, downloadedCount: downloads.downloadedIDs.count, order: playlistOrder, limits: limits
             ))
 
         case .albums(let letter):
@@ -200,7 +203,7 @@ final class CarContentModel: CarContent {
                 return CarContentBuilt(page: CarPage(title: "Liked Songs", sections: [], emptyText: "Favorites need your server"))
             }
             guard let starred = try? await client.starred() else {
-                return CarContentBuilt(page: CarPage(title: "Liked Songs", sections: [], emptyText: "Error loading favorites"))
+                return CarContentBuilt(page: CarPage(title: "Liked Songs", sections: [], emptyText: "Error loading favorites", isFailure: true))
             }
             // A song un-favourited this run leaves the list, as on the phone.
             let songs = starred.songs.filter { player.latest($0).starred }
@@ -239,8 +242,9 @@ final class CarContentModel: CarContent {
                 title = album.name
                 songs = album.songs
             } catch {
-                let text = DetailLogic.isMissing(error) ? "Album not found" : "Error loading album"
-                return CarContentBuilt(page: CarPage(title: "", sections: [], emptyText: text))
+                let isGone = DetailLogic.isMissing(error)
+                let text = isGone ? "Album not found" : "Error loading album"
+                return CarContentBuilt(page: CarPage(title: "", sections: [], emptyText: text, isFailure: !isGone))
             }
         } else {
             // Offline, the downloaded songs alone.
@@ -263,8 +267,9 @@ final class CarContentModel: CarContent {
                 title = playlist.name
                 songs = playlist.songs ?? []
             } catch {
-                let text = DetailLogic.isMissing(error) ? "Playlist not found" : "Error loading playlist"
-                return CarContentBuilt(page: CarPage(title: "", sections: [], emptyText: text))
+                let isGone = DetailLogic.isMissing(error)
+                let text = isGone ? "Playlist not found" : "Error loading playlist"
+                return CarContentBuilt(page: CarPage(title: "", sections: [], emptyText: text, isFailure: !isGone))
             }
         } else {
             let saved = downloads.playlist(id: id)
@@ -286,8 +291,11 @@ final class CarContentModel: CarContent {
             let canPlay = downloaded.songs.contains { $0.artistID == id }
             return CarContentPages.artist(id: id, name: name, albums: albums, canPlay: canPlay, limits: limits)
         }
-        guard let artist = try? await client.artist(id: id) else {
-            return CarPage(title: "", sections: [], emptyText: "Artist not found")
+        let artist: Artist
+        do {
+            artist = try await client.artist(id: id)
+        } catch {
+            return CarPage(title: "", sections: [], emptyText: "Artist not found", isFailure: !DetailLogic.isMissing(error))
         }
         return CarContentPages.artist(id: id, name: artist.name, albums: artist.albums, canPlay: true, limits: limits)
     }
@@ -341,11 +349,16 @@ final class CarContentModel: CarContent {
         async let artists = try? client.artists()
         async let playlists = try? client.playlists()
         async let random = try? client.randomSongs(size: 50)
+        // A list that fails keeps the one fetched before (N109), so its page doesn't empty.
+        let kept = fetched?.account == mark ? fetched?.library : nil
+        let found = await (albums: albums, latest: latest, artists: artists, playlists: playlists, random: random)
         let library = CarContentLibrary(
-            albums: await albums ?? [], latestAlbums: await latest ?? [], artists: await artists ?? [],
-            playlists: await playlists ?? [], randomSongs: await random ?? []
+            albums: found.albums ?? kept?.albums ?? [], latestAlbums: found.latest ?? kept?.latestAlbums ?? [],
+            artists: found.artists ?? kept?.artists ?? [], playlists: found.playlists ?? kept?.playlists ?? [],
+            randomSongs: found.random ?? kept?.randomSongs ?? []
         )
-        fetched = (mark, .now, library)
+        let isWhole = found.albums != nil && found.latest != nil && found.artists != nil && found.playlists != nil && found.random != nil
+        fetched = (mark, isWhole ? .now : Date(timeIntervalSinceNow: Self.failedFetchAge - Self.fetchedAge), library)
         return library
     }
 
@@ -414,6 +427,8 @@ final class CarContentModel: CarContent {
             else { throw mode.isOffline ? .notDownloaded : .nothingToPlay }
             // As a song row on the phone: this list, from this song.
             player.playSong(playable.songs[playable.index], playlist: playable.songs, startIndex: playable.index)
+            // A song of a playlist's page: a play of the playlist, as on the phone (D385).
+            if case .playlist(let id) = destination { PlaylistPlays.record(id, profile: account.active) }
         case .queue(let index):
             guard player.queue.indices.contains(index) else { throw .nothingToPlay }
             player.skip(toIndex: index)
@@ -516,17 +531,28 @@ final class CarContentModel: CarContent {
         for listener in listeners.values { listener.yield(change) }
     }
 
-    /// What `.library` follows besides the downloads: Home's switch and keys (the saved library has its
-    /// own notice, `LibraryCache.didChange`).
+    /// What `.library` follows besides the downloads: Home's switch and keys, and the playlists' order
+    /// (the saved library has its own notice, `LibraryCache.didChange`).
     private struct LibraryMark: Equatable {
         var pinnedIDs: Set<String>
         var showsPinned: Bool
+        var playlistOrder: CarPlaylistOrder
     }
 
     private var currentLibraryMark: LibraryMark {
         LibraryMark(
             pinnedIDs: PinnedPlaylistsModel(defaults: defaults).ids,
-            showsPinned: defaults.bool(forKey: PinnedPlaylistsModel.showOnHomeKey)
+            showsPinned: defaults.bool(forKey: PinnedPlaylistsModel.showOnHomeKey),
+            playlistOrder: playlistOrder
+        )
+    }
+
+    /// The phone's Library sort and this account's playlist plays (D385): the same setting, in the same
+    /// process, so the car's lists follow the phone's.
+    private var playlistOrder: CarPlaylistOrder {
+        CarPlaylistOrder(
+            sort: LibrarySort.stored(in: defaults),
+            plays: PlaylistPlays.dates(account: account.active?.accountKey.mark, defaults: defaults)
         )
     }
 

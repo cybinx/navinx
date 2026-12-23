@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -20,7 +21,7 @@ struct PlaylistOptionsItems: View {
         let isFavorite = favorites.isFavorite(playlist.id)
         let canEdit = DetailLogic.canEdit(playlist, username: account.active?.username, isAdmin: isAdmin)
         Button("Play", systemImage: "play.circle") {
-            Task { await player.playPlaylist(playlist, client: account.client, toasts: toasts, downloads: downloads) }
+            Task { await player.playPlaylist(playlist, client: account.client, toasts: toasts, downloads: downloads, profile: account.active) }
         }
         Button("Add all to queue", systemImage: "text.badge.plus") {
             Task { await player.addPlaylistToQueue(playlist, client: account.client, toasts: toasts) }

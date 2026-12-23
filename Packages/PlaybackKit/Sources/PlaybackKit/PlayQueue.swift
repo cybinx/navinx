@@ -366,6 +366,39 @@ public struct PlayQueue: Sendable, Equatable {
         return ids.count
     }
 
+    /// Puts songs in at a place (the Mac's drop between the queue's rows, M7): before the song now at `index`, or
+    /// at the end. `queued` (N88): dropped into the user's queue, so they're queued places, kept within it (a
+    /// place outside it moves to its nearer edge); otherwise a place inside the queue moves to its end, so the
+    /// queue stays together. In the original order they follow the song before that place, as `insertNext`'s
+    /// do. Put among Auto DJ's songs, they and the Auto DJ songs before them become the user's (as a reorder
+    /// there does). With nothing current, the first becomes current (and nothing is queued).
+    public mutating func insert(_ songs: [Song], at index: Int, queued: Bool = false) {
+        guard !songs.isEmpty else { return }
+        var place = min(max(index, 0), entries.count)
+        let isQueued = queued && current != nil
+        if current != nil {
+            let queue = queuedRange
+            if isQueued {
+                place = min(max(place, queue.lowerBound), queue.upperBound)
+            } else if place > queue.lowerBound, place < queue.upperBound {
+                place = queue.upperBound
+            }
+        }
+        let new = songs.map { Entry(song: $0, isQueued: isQueued) }
+        let before = place > 0 ? entries[place - 1].id : nil
+        entries.insert(contentsOf: new, at: place)
+        if unshuffled != nil {
+            let position = before.flatMap { id in unshuffled!.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 0
+            unshuffled!.insert(contentsOf: new, at: position)
+        }
+        if current == nil || currentIndex < 0 {
+            currentIndex = 0
+        } else if place <= currentIndex {
+            currentIndex += new.count
+        }
+        settleAutoplay()
+    }
+
     /// Removes the song at `index`. Returns true when it was the current one: the song now at
     /// `currentIndex` (the next one, or the new last one) has replaced it.
     @discardableResult

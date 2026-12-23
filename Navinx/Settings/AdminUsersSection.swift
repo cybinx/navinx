@@ -1,3 +1,4 @@
+import AppCore
 import HubKit
 import SubsonicKit
 import SwiftUI
@@ -144,7 +145,7 @@ struct NewUserSheet: View {
                 Section {
                     TextField("Username", text: $form.username)
                         .textContentType(.username)
-                        .textInputAutocapitalization(.never)
+                        .plainTextEntry()
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("newUserUsername")
                     TextField("Name", text: $form.name)
@@ -152,8 +153,7 @@ struct NewUserSheet: View {
                         .accessibilityIdentifier("newUserName")
                     TextField("Email", text: $form.email)
                         .textContentType(.emailAddress)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
+                        .plainTextEntry(email: true)
                         .autocorrectionDisabled()
                         .accessibilityIdentifier("newUserEmail")
                     SecureField("Password", text: $form.password)
@@ -181,7 +181,7 @@ struct NewUserSheet: View {
                 }
             }
             .navigationTitle("New User")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", role: .cancel) { dismiss() }
@@ -198,6 +198,7 @@ struct NewUserSheet: View {
             .onChange(of: form) { problem = nil }
         }
         .interactiveDismissDisabled(isSending)
+        .sheetSize(width: 440, height: canInvite ? 440 : 360)
     }
 
     private func create(andInvite: Bool) async {

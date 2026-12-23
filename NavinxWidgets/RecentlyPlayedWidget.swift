@@ -7,7 +7,7 @@ struct RecentlyPlayedWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetKind.recentlyPlayed, provider: SnapshotProvider()) { entry in
             RecentlyPlayedView(snapshot: entry.snapshot)
-                .containerBackground(for: .widget) { Color(.systemBackground) }
+                .containerBackground(for: .widget) { Color.widgetBackdrop }
         }
         .configurationDisplayName("Recently Played")
         .description("Your recently played albums in Navinx.")

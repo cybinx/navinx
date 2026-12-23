@@ -1,3 +1,4 @@
+import AppCore
 import Lyrics
 import PlaybackKit
 import SubsonicKit
@@ -64,7 +65,7 @@ struct NowPlayingView: View {
     private struct LoadKey: Hashable {
         var id: String?
         var isOnline: Bool
-        /// The lyrics' reloads (`lyricsReloads`); always 0 for the cover.
+        /// The lyrics' reloads (`lyricsReloads`), or the cover's arrivals after a stand-in (N110).
         var reload = 0
     }
 
@@ -146,7 +147,11 @@ struct NowPlayingView: View {
         .songSheets(songSheets)
         // Both again when the server comes back (C32): offline, a cover not downloaded has no address and
         // lyrics not saved can't be asked for.
-        .task(id: LoadKey(id: player.currentSong?.coverArt, isOnline: account.client != nil)) { await loadCover() }
+        .task(id: LoadKey(
+            id: player.currentSong?.coverArt,
+            isOnline: account.client != nil,
+            reload: CoverArrivals.shared.count(player.currentSong?.coverArt)
+        )) { await loadCover() }
         .task(id: lyricsKey) { [lyricsKey] in await loadLyrics(for: lyricsKey) }
         // Asked once, the first time the lyrics page has nothing to show (D179). Either answer is saved.
         .onChange(of: wantsLyricsLookupQuestion, initial: true) { _, wants in
@@ -879,7 +884,7 @@ private extension View {
 
 /// Beside the app, now playing takes touches on its own area and on nothing it draws past it (C104 part 2).
 ///
-/// C109 (the owner on 1.1.1 (9): "in Split View the right side buttons don't work"). The shape was the view's own
+/// C109 (1.1.1 (9): in split view the right side's buttons didn't work). The shape was the view's own
 /// frame, which is its safe area: it stopped where the Duo's strip begins, and a content shape limits what everything
 /// inside takes too. The rail (Shuffle, Repeat, Lyrics, Queue, AirPlay, ⋯) stands in that strip, so a tap on it
 /// went past the page to the root (touch log: hits at 636 pt reached the root's host, at 556 pt the page). The shape

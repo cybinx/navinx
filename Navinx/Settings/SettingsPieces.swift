@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 
 /// Flutter `SettingsSectionCard` (`lib/widgets/settings/`): a grey header, then a rounded card.
@@ -226,6 +227,28 @@ struct SteppedSlider: View {
     }
 
     var body: some View {
+        #if os(macOS)
+        // A Mac's sliders are the player's thumb-less bar (M9, D332), snapping to the stops as they move.
+        let span = range.upperBound - range.lowerBound
+        BoldTrack(
+            value: span > 0 ? ((dragValue ?? value) - range.lowerBound) / span : 0,
+            label: "",
+            fill: Palette.barFill,
+            track: Palette.barTrack,
+            restHeight: 4,
+            activeHeight: 8,
+            targetHeight: 18,
+            keyStep: span > 0 ? step / span : 1,
+            onChanged: { fraction in
+                let stop = Self.snap(range.lowerBound + fraction * span, in: range, step: step)
+                if stop != value { value = stop }
+            },
+            onEnded: { fraction in
+                let stop = Self.snap(range.lowerBound + fraction * span, in: range, step: step)
+                if stop != value { value = stop }
+            }
+        )
+        #else
         Slider(
             value: Binding(
                 get: { dragValue ?? value },
@@ -240,6 +263,7 @@ struct SteppedSlider: View {
                 if !editing { withAnimation(.snappy(duration: 0.25)) { dragValue = nil } }
             }
         )
+        #endif
     }
 }
 

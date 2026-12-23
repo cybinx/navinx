@@ -126,6 +126,9 @@ public final class PlayerModel {
     /// The player waiting for audio, and done waiting (C76): the app's notice of a slow connection. A wait
     /// for a song failed for the network's sake to be loaded again (C68) isn't one.
     @ObservationIgnored public var onAudioWait: (@MainActor (AudioWaitEvent) -> Void)?
+    /// A song that was playing, or starting, has stopped for a reason that isn't the network's (N108, D406): told
+    /// once per failure, for the app's message. Never for a network failure (C68 loads it again), a skip or a pause.
+    @ObservationIgnored public var onSongFailed: (@MainActor (SongFailure) -> Void)?
 
     /// The heads of songs likely to start next, for the own engine (N89, D368): the queue's next songs here,
     /// an open album's or playlist's first rows and Home's mixes from the app's pages.
@@ -153,6 +156,10 @@ public final class PlayerModel {
     @ObservationIgnored private var queuedCrossfade: Crossfade?
     /// The engine's song failed and it still holds it: Play loads it again rather than playing a dead item.
     @ObservationIgnored private var hasFailed = false
+    /// The engine's song is a downloaded file: its failure is never the network's (N108).
+    @ObservationIgnored private var isOnFile = false
+    /// Downloaded files the engine couldn't play (N97).
+    @ObservationIgnored private var unplayableFiles = UnplayableFiles()
     /// A song failed for a network reason, loaded again once the network is back (C68, D225).
     @ObservationIgnored private var recovery = StreamRecovery()
     /// The wait for that reload: until the network comes back (then `recoveryWaits.settle`), or
@@ -161,6 +168,10 @@ public final class PlayerModel {
     /// Internal for the tests.
     @ObservationIgnored var recoveryWaits: (settle: Duration, retry: Duration) = (.seconds(2), .seconds(5))
     @ObservationIgnored private var resumesAfterInterruption = false
+    /// Play was pressed with nothing in the player, which is being made ready for it (`play(after:)`, N127); any later
+    /// command calls it off.
+    @ObservationIgnored public private(set) var isStartWanted = false
+    @ObservationIgnored private var isGettingReady = false
     @ObservationIgnored private var pausedByUser = false
     /// When the audio last stopped without being asked to. iOS can pause the player just before it
     /// announces an interruption, which must still count as "was playing".
@@ -238,8 +249,9 @@ public final class PlayerModel {
         queueFile: URL? = nil,
         now: @escaping @MainActor () -> Date = { Date() }
     ) {
-        // Navinx's own engine for what it plays, today's `CrossfadeEngine` for the rest (N87; for everyone since N89).
-        self.engine = engine ?? OwnEngineChoice.makeEngine(defaults: defaults)
+        // Navinx's own engine for every song (N87; the only one since N97).
+        self.engine = engine ?? SampleEngine()
+        for key in Self.retiredEngineKeys { defaults.removeObject(forKey: key) }
         let store = PlayerStore(
             defaults: defaults,
             queueFile: queueFile ?? URL.applicationSupportDirectory.appending(path: "PlayerQueue.json")
@@ -253,9 +265,18 @@ public final class PlayerModel {
         isGaplessEnabled = store.isGaplessEnabled
         refillSource = RefillSettings(defaults: store.defaults).mode
         self.engine.onEvent = { [weak self] event in self?.handle(event) }
+        // N90: the own engine replacing a failed renderer asks for the audio session first.
+        (self.engine as? SampleEngine)?.onNewOutput = { [weak self] in self?.activateSession?() }
+        self.engine.standIn = { [weak self] source, isCurrent in self?.standIn(for: source, isCurrent: isCurrent) }
         self.engine.setRate(1, preservesPitch: true)
         preloads.streamURL = { [weak self] in self?.ownEngineStream(for: $0) }
     }
+
+    /// Settings of engines gone by, removed at launch: N87's switch (D367), and TestFlight's "Use the Previous
+    /// Engine" with what its check found (D371).
+    static let retiredEngineKeys = [
+        "own_engine_enabled", "previous_engine_in_testflight", "previous_engine_testflight_build",
+    ]
 
     // MARK: Accounts
 
@@ -264,6 +285,8 @@ public final class PlayerModel {
     /// false (a Siri or Shortcuts request with no window, D156): no look at another device's queue.
     public func connect(client: SubsonicClient, profileID: String, checksServerQueue: Bool = true) {
         self.client = client
+        // N94: whether this server takes `timeOffset` on a transcode (asked once per server).
+        TranscodeOffsets.shared.note(client)
         if self.profileID != profileID {
             self.profileID = profileID
             recentRefills = []
@@ -304,6 +327,7 @@ public final class PlayerModel {
 
     /// Flutter `resetForServerSwitch`: playback stops and the queue goes.
     public func reset() {
+        isStartWanted = false
         seedTask?.cancel()
         seedTask = nil
         // A save already sent finishes for its own server; the mark stays with that profile (C36).
@@ -424,7 +448,31 @@ public final class PlayerModel {
         play(fadeIn: FadeSettings(defaults: store.defaults).length)
     }
 
+    /// Play with nothing in the player (N125): `getReady` signs in and brings the last song, which can take seconds, then
+    /// it plays, unless a later command came first (N127: Pause, Stop, Next, the output gone, a song started). More
+    /// presses of Play meanwhile are the same one; after such a command, Play asks for it again.
+    func play(after getReady: @escaping @MainActor () async -> Void) {
+        guard currentSong == nil else {
+            play()
+            return
+        }
+        isStartWanted = true
+        guard !isGettingReady else { return }
+        isGettingReady = true
+        Task {
+            await getReady()
+            isGettingReady = false
+            guard isStartWanted else {
+                PlaybackLog.log.notice("player: a start waiting for the sign-in was called off")
+                return
+            }
+            isStartWanted = false
+            play()
+        }
+    }
+
     private func play(fadeIn: TimeInterval) {
+        isStartWanted = false
         pausedByUser = false
         resumesAfterInterruption = false
         guard currentSong != nil else { return }
@@ -450,6 +498,7 @@ public final class PlayerModel {
     /// Pause, from any source, with the fade-out if it's on (C19): the player shows paused at once
     /// and the sound follows.
     public func pause() {
+        isStartWanted = false
         callOffRecovery()
         pausedByUser = true
         resumesAfterInterruption = false
@@ -466,6 +515,7 @@ public final class PlayerModel {
 
     /// Flutter `stop` (the lock screen's stop command): keeps the queue, back to the song's start.
     public func stop() {
+        isStartWanted = false
         retireCurrent()
         callOffRecovery()
         callOffEndWait()
@@ -501,6 +551,7 @@ public final class PlayerModel {
 
     /// The Next button. Keeps a paused player paused. Past the last song, the queue ends (D25).
     public func skipNext() {
+        isStartWanted = false
         guard currentSong != nil else { return }
         guard let index = playQueue.indexForNext(repeat: repeatMode) else {
             retireCurrent(.next)
@@ -512,7 +563,10 @@ public final class PlayerModel {
             endOfQueue()
             return
         }
-        if queuedNextID != nil, queuedCrossfade == nil, playQueue.entryID(at: index) == queuedNextID, index != currentIndex {
+        // Never from a song that failed (N125: one waiting for the network, say): the engine has stopped, and would move
+        // on without playing.
+        if !hasFailed, queuedNextID != nil, queuedCrossfade == nil, playQueue.entryID(at: index) == queuedNextID,
+           index != currentIndex {
             // Already queued gaplessly: the same change as a song ending, and just as quick. A song
             // lined up to crossfade is started afresh: Next never crossfades (D88).
             isSkippingToNext = true
@@ -533,6 +587,7 @@ public final class PlayerModel {
 
     /// The Previous button: back to the song's start after 3 seconds, else the song before.
     public func skipPrevious() {
+        isStartWanted = false
         guard currentSong != nil else { return }
         guard position <= 3, let index = playQueue.indexForPrevious(repeat: repeatMode), index != currentIndex else {
             seek(to: 0)
@@ -590,6 +645,16 @@ public final class PlayerModel {
         addSongs { $0.enqueue(songs) }
     }
 
+    /// Puts songs in the queue at a place (the Mac's drop between its rows, M7; the iPhone doesn't call it):
+    /// before the song now at `index`, or at the end. `queued`: dropped into the user's queue ("Next in Queue",
+    /// N88), so they're queued songs kept together with the others; else they're the list's at that place. With
+    /// nothing playing, they become the list and start playing.
+    public func queueUp(_ songs: [Song], at index: Int, queued: Bool = false) {
+        guard !songs.isEmpty else { return }
+        let wasEmpty = currentSong == nil || isPlaceholder
+        addSongs { $0.insert(songs, at: wasEmpty ? $0.count : index, queued: queued && !wasEmpty) }
+    }
+
     /// Play Next: at the top of the user's queue (N88, D364). With nothing playing, it starts playing.
     public func queueUpNext(_ song: Song) {
         queueUpNextAll([song])
@@ -640,6 +705,40 @@ public final class PlayerModel {
             refreshNext()
             scheduleSave()
         }
+    }
+
+    /// Several songs at once (the Mac's queue: a selection and the Delete key, M5), as one change with the
+    /// single remove's rules: taking the current song plays the first one kept after it (or, with none after
+    /// it, the last one kept); taking every song is `clearQueue`'s (D81).
+    public func dropFromQueue(at offsets: IndexSet) {
+        let doomed = offsets.filter { playQueue.songs.indices.contains($0) }
+        guard !doomed.isEmpty else { return }
+        guard doomed.count < playQueue.count else {
+            clearQueue()
+            return
+        }
+        let takesCurrent = doomed.contains(currentIndex)
+        if takesCurrent { retireCurrent() }
+        // From the end, so every place still points at its song; the current one's place then falls to the
+        // first kept song after it, as the single remove's does.
+        for index in doomed.sorted(by: >) { playQueue.remove(at: index) }
+        if takesCurrent {
+            startCurrent(autoplay: isPlaying)
+        } else {
+            refreshNext()
+            scheduleSave()
+        }
+    }
+
+    /// Apple Music's Clear over Playing Next (the Mac's queue, M5): the songs after the current one that the
+    /// user lined up go; the current song plays on, the ones already played stay, and Auto DJ's songs stay
+    /// (its ∞ button takes them out). With nothing of the user's after the current one, nothing changes.
+    public func clearUpcoming() {
+        guard currentSong != nil else { return }
+        let start = currentIndex + 1
+        let end = min(playQueue.autoplayStart, playQueue.count)
+        guard start < end else { return }
+        dropFromQueue(at: IndexSet(start..<end))
     }
 
     public func reorderQueue(from oldIndex: Int, to newIndex: Int) {
@@ -740,8 +839,18 @@ public final class PlayerModel {
     }
 
     /// Flutter `refreshReplayGain`: Settings calls this after changing ReplayGain's settings, which
-    /// apply at once (Flutter's waited for the next song).
+    /// apply at once (Flutter's waited for the next song). N95: the own engine, which bakes each song's gain into its
+    /// samples, hears of the current and next songs' new gains and puts what's queued in again.
     public func reapplyReplayGain() {
+        if let song = currentSong {
+            let settings = ReplayGainSettings(defaults: store.defaults)
+            var nextGain: Float?
+            if let index = playQueue.indexAfterEnd(repeat: repeatMode), playQueue.entryID(at: index) == queuedNextID,
+               queue.indices.contains(index) {
+                nextGain = Float(settings.multiplier(for: queue[index].replayGain))
+            }
+            engine.setSongGains(current: Float(settings.multiplier(for: song.replayGain)), next: nextGain)
+        }
         applyVolume()
     }
 
@@ -755,6 +864,16 @@ public final class PlayerModel {
         if next?.id == queuedNextID, next?.crossfade == queuedCrossfade,
            next == nil || Self.sameStream(next?.source.url, queuedNextURL) { return }
         lineUp(next)
+    }
+
+    /// A song has just been downloaded (N125): lined up next as a stream, it's lined up again from its file. Not in the
+    /// current song's last seconds, where taking back what's queued could be heard: the stream plays on, and a
+    /// connection lost then goes on from the file (`.failed`).
+    public func songDownloaded(_ id: String) {
+        guard let queuedNextID, queuedNextURL?.isFileURL == false, let index = playQueue.indexAfterEnd(repeat: repeatMode),
+              playQueue.entryID(at: index) == queuedNextID, queue[index].id == id,
+              duration - playbackTime > 10 * playbackSpeed + (queuedCrossfade?.length ?? 0) * playbackSpeed else { return }
+        refreshTranscoding()
     }
 
     /// Whether two addresses are the same stream: each has its own login salt and token.
@@ -955,7 +1074,14 @@ public final class PlayerModel {
     /// A phone call or another app has taken the audio.
     public func handleInterruptionBegan() {
         let justStopped = systemPausedAt.map { now().timeIntervalSince($0) < 1 } ?? false
-        guard isPlaying || justStopped else { return }
+        // N103: whatever it does here, the system may throw away what the own engine had enqueued: the next Play
+        // (the interruption's end, the lock screen, the car, Siri) puts the song in again from where it stands.
+        defer { engine.outputDisturbed("an interruption began") }
+        guard isPlaying || justStopped else {
+            PlaybackLog.log.notice("player: interruption began (not playing; nothing to resume)")
+            return
+        }
+        PlaybackLog.log.notice("player: interruption began (playing); paused, to resume if the system says so")
         // A reload waiting for the network (C68) waits for the interruption's end instead: Play reloads then.
         callOffRecovery()
         resumesAfterInterruption = true
@@ -965,16 +1091,27 @@ public final class PlayerModel {
         onNowPlayingChange?()
     }
 
-    /// The interruption is over. It resumes only if it was playing and the system says it may.
+    /// The interruption is over. It resumes only if it was playing and the system says it may. Where the system
+    /// says nothing (Siri often doesn't), or says not to, it stays paused and any Play goes on (N103).
     public func handleInterruptionEnded(shouldResume: Bool) {
         let resumes = resumesAfterInterruption && !pausedByUser && shouldResume
+        let wasPlaying = resumesAfterInterruption, byUser = pausedByUser
+        PlaybackLog.log.notice("player: interruption ended (shouldResume \(shouldResume, privacy: .public); was playing \(wasPlaying, privacy: .public); paused by the user \(byUser, privacy: .public)): \(resumes ? "resumes" : "stays as it is", privacy: .public)")
         resumesAfterInterruption = false
         // No fade: the system has already brought the sound back (C19).
         if resumes { play(fadeIn: 0) }
     }
 
+    /// The route changed some other way than the output going (N103): the system may have thrown away what the own
+    /// engine had enqueued, so the next Play puts it in again.
+    public func handleRouteChanged(_ why: String) {
+        engine.outputDisturbed(why)
+    }
+
     /// Headphones came out, or the Bluetooth speaker went away: pause (Flutter's "becoming noisy").
     public func handleOutputLost() {
+        isStartWanted = false
+        engine.outputDisturbed("the output went away")
         callOffRecovery()
         resumesAfterInterruption = false
         pausedByUser = true
@@ -1037,11 +1174,17 @@ public final class PlayerModel {
             // The lock screen's clock stops while the network falls behind.
             onNowPlayingChange?()
         case .advanced:
+            let isLoop = isLoopOverNothing
             retireCurrent(isSkippingToNext ? .next : .ended)
             isSkippingToNext = false
             hasFailed = false
+            isOnFile = queuedNextID != nil && queuedNextURL?.isFileURL == true
             if let index = playQueue.indexAfterEnd(repeat: repeatMode) {
                 playQueue.move(to: index, startingOver: index < currentIndex)
+            }
+            if isLoop {
+                stop()
+                return
             }
             queuedNextID = nil
             queuedCrossfade = nil
@@ -1056,12 +1199,15 @@ public final class PlayerModel {
                 refreshNext()
             }
         case .ended:
+            let isLoop = isLoopOverNothing
             retireCurrent(isSkippingToNext ? .next : .ended)
             isSkippingToNext = false
             queuedNextID = nil
             queuedCrossfade = nil
             if sleepTimerChoice == .whenSongEnds {
                 stopForSleepTimer()
+            } else if isLoop {
+                stop()
             } else if let index = playQueue.indexAfterEnd(repeat: repeatMode) {
                 // Gapless is off, or the next song couldn't be lined up. A song that ends while a
                 // pause fades out (C19) lines up the next one paused, as the user asked.
@@ -1071,9 +1217,22 @@ public final class PlayerModel {
                 endOfQueue()
             }
         case .failed(_, let isNetwork):
-            // Flutter stops here too, without a message. The engine reports the stop just before.
+            // N90: in the log for the field (no name or address: only whether the network was the reason).
+            PlaybackLog.log.error("player: song failed (network \(isNetwork, privacy: .public), path \(self.isNetworkAvailable(), privacy: .public))")
+            // Flutter stops here too. The engine reports the stop just before.
             let wasPlaying = (isPlaying || (systemPausedAt.map { now().timeIntervalSince($0) < 1 } ?? false)) && !pausedByUser
+            let isNetworks = isNetwork || (!isOnFile && !isNetworkAvailable())
+            // An engine may report one failure twice; a reload that fails again is a new one.
+            let isNews = !hasFailed && wasPlaying && !isNetworks
             isSkippingToNext = false
+            // N125: the song was downloaded while it streamed: it goes on from the file where the stream broke. Once: a
+            // file's failure is never the network's.
+            if isNetworks, wasPlaying, !isOnFile, let song = currentSong, let file = readableFile(for: song),
+               !unplayableFiles.contains(file) {
+                PlaybackLog.log.notice("player: the stream broke off; on from the downloaded file")
+                startCurrent(autoplay: true, at: position, keepsListen: true)
+                return
+            }
             hasFailed = true
             isPlaying = false
             isLoading = false
@@ -1081,16 +1240,29 @@ public final class PlayerModel {
             // For a network reason, it's loaded again once the network is back (C68, D225). Until then it
             // shows as the network falling behind does, so Pause calls it off.
             if let entry = playQueue.entryID(at: currentIndex), recovery.failed(
-                entry: entry, at: position, wasPlaying: wasPlaying, isNetwork: isNetwork || !isNetworkAvailable(), now: now()
+                entry: entry, at: position, wasPlaying: wasPlaying, isNetwork: isNetworks, now: now()
             ) {
                 isPlaying = true
                 isLoading = true
                 isBuffering = true
-                waitToRecover(for: isNetworkAvailable() ? recoveryWaits.retry : nil)
+                waitToRecover(for: isNetworkAvailable() ? recovery.pause(recoveryWaits.retry) : nil)
             }
             syncTracker()
             onNowPlayingChange?()
+            if isNews, let song = currentSong {
+                onSongFailed?(isOnFile && client == nil && readableFile(for: song) == nil ? .needsServer : .unplayable)
+            }
         }
+    }
+
+    /// The song that ended is over before it's heard, and it's its own next one (Repeat One, or Repeat All with no other):
+    /// it would start over many times a second (N127). It stops there, without a message: nothing is wrong with it.
+    /// A normal song whose length is unknown (0) or wrong for a while isn't one: its listing says so, or it has played.
+    /// Asked before `retireCurrent`, which clears the play count.
+    private var isLoopOverNothing: Bool {
+        guard duration > 0, duration < SampleLine.leastAudio, playQueue.indexAfterEnd(repeat: repeatMode) == currentIndex
+        else { return false }
+        return TimeInterval(currentSong?.duration ?? 0) <= SampleLine.leastListed && tracker.playedTime(at: now()) < 1
     }
 
     // MARK: Getting over a network failure (C68)
@@ -1116,9 +1288,9 @@ public final class PlayerModel {
     private func recover() {
         recoveryTask = nil
         guard recovery.isWaiting else { return }
-        // Offline (C73), a song that isn't downloaded can't load: it waits for the server (`connect`),
+        // Offline (C73), a song that isn't downloaded (or not in a format that plays here, N108) can't load: it waits for the server (`connect`),
         // within the same limit, rather than giving way to the next download.
-        if client == nil, hasFailed, let song = currentSong, localFile?(song) == nil,
+        if client == nil, hasFailed, let song = currentSong, readableFile(for: song) == nil,
            let left = recovery.timeLeft(now: now()), left > 0 {
             waitToRecover(for: .seconds(left))
             return
@@ -1164,6 +1336,7 @@ public final class PlayerModel {
         autoplay: Bool, at start: TimeInterval = 0, fadeIn: TimeInterval = 0, keepsListen: Bool = false
     ) {
         guard let song = currentSong else { return }
+        isStartWanted = false
         callOffEndWait()
         callOffRecovery()
         if autoplay {
@@ -1191,6 +1364,7 @@ public final class PlayerModel {
         queuedNextID = nil
         queuedCrossfade = nil
         hasFailed = false
+        isOnFile = source.url.isFileURL
         // A new load's wait starts its own clock (C76).
         hasSoundedSinceLoad = false
         endAudioWait()
@@ -1362,26 +1536,73 @@ public final class PlayerModel {
         return candidates.first { streamSource(for: songs[$0]) != nil }
     }
 
-    /// Where `song` plays from: its downloaded file, or its stream with today's quality; and whether its asset
-    /// asks for precise timing (N85, D354; N86, D356).
+    /// The song's downloaded file, if it's in a format that plays here (N108); nil too when it isn't downloaded.
+    private func readableFile(for song: Song) -> URL? {
+        guard let file = localFile?(song),
+              !DownloadedFormat.isUnreadable(file, suffix: song.suffix, contentType: song.contentType) else { return nil }
+        return file
+    }
+
+    /// Where `song` plays from: its downloaded file, or its stream with today's quality; what the source is
+    /// (`SongSource.Kind`) and the song's own gain (N91).
+    /// N108 (D405): a downloaded file in a format that doesn't play here (Opus, Vorbis, WMA, APE, DSD, …) gives way to
+    /// the server's transcode, as for a song not downloaded. Offline it's the file, which fails and is told
+    /// (`onSongFailed`). N97: so does a file the engine has already failed to play, while there's a network.
     private func streamSource(for song: Song) -> SongSource? {
-        if let local = localFile?(song) {
-            return SongSource(url: local, timing: PreciseTiming.timing(isFile: true))
+        guard let local = localFile?(song) else { return serverSource(for: song) }
+        if client != nil, readableFile(for: song) == nil || (unplayableFiles.contains(local) && isNetworkAvailable()),
+           let stream = serverSource(for: song) {
+            return stream
         }
+        let gain = Float(ReplayGainSettings(defaults: store.defaults).multiplier(for: song.replayGain))
+        return SongSource(url: local, kind: .file, gain: gain, listedDuration: song.duration.map { TimeInterval($0) })
+    }
+
+    /// `song` from the server, downloaded or not; nil without one.
+    private func serverSource(for song: Song) -> SongSource? {
+        let gain = Float(ReplayGainSettings(defaults: store.defaults).multiplier(for: song.replayGain))
         let options = TranscodingSettings(defaults: store.defaults).streamOptions(onMobileData: isOnMobileData())
         guard let url = client?.streamURL(songID: song.id, maxBitRate: options.maxBitRate, format: options.format)
         else { return nil }
-        let timing = PreciseTiming.timing(
-            isFile: false, suffix: song.suffix, contentType: song.contentType, stream: options
-        )
-        return SongSource(url: url, timing: timing)
+        let listed = song.duration.map { TimeInterval($0) }
+        let kind = SongSource.Kind.stream(options, suffix: song.suffix, contentType: song.contentType, listedDuration: listed)
+        let source = SongSource(url: url, kind: kind, gain: gain, originalSuffix: song.suffix, listedDuration: listed)
+        // N98 (D383), N97: a song found this session to be one the engine doesn't play as it is, asked so that the server
+        // converts it, whatever the quality.
+        if TranscodeOnlySongs.shared.contains(url) {
+            return TranscodeFallback.source(for: source, listedDuration: listed, defaults: store.defaults) ?? source
+        }
+        // D373 (N94): a format no Apple decoder plays is asked from the server as a transcode.
+        if case .untouched = kind, TranscodeFallback.isUndecodable(suffix: song.suffix, contentType: song.contentType),
+           let transcoded = TranscodeFallback.source(for: source, listedDuration: listed, converts: false, defaults: store.defaults) {
+            return transcoded
+        }
+        return source
     }
 
-    /// M21 (D369): every song on today's `AVPlayer` engine from now on, the current one moved over where it
-    /// stands. The Mac's AirPlay button routes an `AVPlayer` only (Apple routes a sample-buffer renderer on iOS
-    /// and tvOS alone), so the Mac calls this when its AirPlay picker opens.
-    public func keepToSystemPlayer() {
-        (engine as? EngineRouter)?.keepToClassic()
+    /// The engine can't play `source` as it is (N97): what it plays instead. Each step is asked once, so it always ends:
+    /// a downloaded file gives way to the song from the server, as if it weren't downloaded (nothing offline or with no
+    /// network); a stream that is, or may be, the original to a transcode the server really converts (D380,
+    /// D413); one of those to nothing, and the song fails (D365, D406).
+    private func standIn(for source: SongSource, isCurrent: Bool) -> SongSource? {
+        let index: Int? = isCurrent ? currentIndex : playQueue.indexAfterEnd(repeat: repeatMode)
+        guard let index, queue.indices.contains(index) else { return nil }
+        let song = queue[index]
+        let isFile = source.url.isFileURL
+        let other: SongSource?
+        if isFile {
+            guard localFile?(song) == source.url else { return nil }
+            unplayableFiles.note(source.url)
+            other = isNetworkAvailable() ? serverSource(for: song) : nil
+        } else {
+            let listed = song.duration.map { TimeInterval($0) }
+            other = TranscodeFallback.source(for: source, listedDuration: listed, defaults: store.defaults)
+            if other != nil { TranscodeOnlySongs.shared.note(source.url) }
+        }
+        PlaybackLog.log.notice("player: can't play a song as it is (downloaded \(isFile, privacy: .public)); from the server instead: \(other != nil, privacy: .public)")
+        guard let other else { return nil }
+        if isCurrent { isOnFile = false } else { queuedNextURL = other.url }
+        return other
     }
 
     // MARK: Fetching ahead (N89)
@@ -1391,13 +1612,14 @@ public final class PlayerModel {
         preloads.want(playQueue.songs(afterCurrent: PreloadPlace.queue.limit), from: .queue)
     }
 
-    /// The stream address the own engine would play `song` from, as the player would make it now; nil for
-    /// a song that wouldn't stream on the own engine (downloaded, transcoded, not FLAC, crossfade on, more
-    /// than two channels or 24 bits).
+    /// The stream address the engine would play `song` from untouched, as the player would make it now; nil
+    /// for a song it wouldn't (downloaded, transcoded, a format it doesn't read, more than 8 channels or 32 bits).
+    /// N96: every untouched format the own engine reads (FLAC, MP3, MPEG-4, WAV, AIFF, CAF, raw AAC); never a
+    /// transcode (D373), whatever its format.
     func ownEngineStream(for song: Song) -> URL? {
-        guard localFile?(song) == nil, (song.channelCount ?? 2) <= 2, (song.bitDepth ?? 16) <= 24,
-              let source = streamSource(for: song), !source.url.isFileURL,
-              OwnEngineChoice.plays(source, defaults: store.defaults) else { return nil }
+        guard localFile?(song) == nil, (song.channelCount ?? 2) <= 8, (song.bitDepth ?? 16) <= 32,
+              let source = streamSource(for: song), case .untouched = source.kind,
+              source.namedContainer != nil else { return nil }
         return source.url
     }
 
@@ -1662,7 +1884,7 @@ public final class PlayerModel {
         guard toldWait == nil, let song = currentSong else { return }
         let wait: AudioWait = hasSoundedSinceLoad ? .stall : .start
         toldWait = wait
-        onAudioWait?(.began(wait, isStreamed: localFile?(song) == nil))
+        onAudioWait?(.began(wait, isStreamed: streamSource(for: song)?.url.isFileURL != true))
     }
 
     private func endAudioWait() {

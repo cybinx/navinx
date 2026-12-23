@@ -49,24 +49,54 @@ private enum Made {
 }
 
 @Suite struct MissingShareTests {
-    @Test func onlyPlaylistsMissingSongsAndOnlyTheirNames() throws {
+    @Test func playlistsThenLikedSongsAndOnlyTheirNames() throws {
         var found = Made.late
         found.foundID = "s9"
         let liked = MissingGroup(kind: .savedSongs, source: .spotifyDataDownload, waits: false, entries: [MissingEntry(title: "Liked", artist: "Someone", position: 0)])
         let waiting = MissingGroup(kind: .playlist, name: "Later", source: .playlistFile, waits: true, entries: [MissingEntry(title: "Soon", artist: "Mara Vell", position: 0)])
         var group = Made.group
         group.entries[2] = found
-        let items = MissingShare.items(of: MissingList(groups: [group, liked, waiting]))
+        let album = MissingGroup(kind: .albums, source: .spotifyDataDownload, waits: false, entries: [MissingEntry(title: "Whole Album", artist: "Someone", position: 0)])
+        let artist = MissingGroup(kind: .artists, source: .spotifyDataDownload, waits: false, entries: [MissingEntry(title: "Someone", artist: "Someone", position: 0)])
+        // A playlist's own name never makes it the liked songs, nor does having none.
+        let namesake = MissingGroup(kind: .playlist, name: "Liked Songs", source: .playlistFile, waits: false, entries: [MissingEntry(title: "Mine", artist: "Mara Vell", position: 0)])
+        let nameless = MissingGroup(kind: .playlist, name: " ", source: .appleMusic, waits: false, entries: [MissingEntry(title: "Blank", artist: "Mara Vell", position: 0)])
+        let list = MissingList(groups: [liked, group, album, artist, waiting, namesake, nameless])
+        let items = MissingShare.items(of: list)
         #expect(items == [
             ["Road Trip", "Paper Lanterns (feat. Juno Park)", "The Quiet Fields, Juno Park", "Harbour", "201"],
             ["Road Trip", "Low Tide - Remastered 2011", "The Quiet Fields", "", "0"],
             ["Later", "Soon", "Mara Vell", "", "0"],
+            ["Liked Songs", "Mine", "Mara Vell", "", "0"],
+            ["Imported Playlist", "Blank", "Mara Vell", "", "0"],
+            ["", "Liked", "Someone", "", "0"],
         ])
-        let requests = MissingShare.requests(of: MissingList(groups: [group, liked, waiting]), round: "r")
+        let requests = MissingShare.requests(of: list, round: "r")
         #expect(requests.count == 1)
         #expect(requests[0]["round"] == "r" && requests[0]["part"] == "1" && requests[0]["parts"] == "1")
         let decoded = try JSONDecoder().decode([[String]].self, from: Data(requests[0]["items"]!.utf8))
         #expect(decoded == items)
+    }
+
+    /// What a server without the mark (or with it) keeps: the first 5,000 songs, in at most 40 parts.
+    @Test func likedSongsOnlyTakeTheRoomPlaylistsLeave() {
+        func group(_ kind: MissingGroup.Kind, _ count: Int, title: String = "Song") -> MissingGroup {
+            MissingGroup(kind: kind, name: kind == .playlist ? "Big" : "", source: .spotifyDataDownload, waits: false,
+                         entries: (0..<count).map { MissingEntry(title: "\(title) \($0)", artist: "Mara Vell", position: $0) })
+        }
+        func counts(_ playlist: Int, _ liked: Int) -> [Int] {
+            let items = MissingShare.items(of: MissingList(groups: [group(.savedSongs, liked), group(.playlist, playlist)]))
+            return [items.filter { $0[0] == "Big" }.count, items.filter { $0[0].isEmpty }.count]
+        }
+        #expect(counts(4_990, 300) == [4_990, 10])
+        #expect(counts(5_200, 300) == [5_200, 0])
+        #expect(counts(0, 300) == [0, 300])
+        // Long names: the liked songs stop at the last part a server takes, and the playlist's all go.
+        let long = String(repeating: "\u{3042}", count: 40)
+        let list = MissingList(groups: [group(.playlist, 60, title: long), group(.savedSongs, 400, title: long)])
+        let requests = MissingShare.requests(of: list, round: "r", limit: 1_000)
+        #expect(requests.count == 40)
+        #expect(requests.map { $0["items"]!.components(separatedBy: "\"Big\"").count - 1 }.reduce(0, +) == 60)
     }
 
     @Test func aLongListGoesInPartsAndAnEmptyOneStillSaysSo() throws {

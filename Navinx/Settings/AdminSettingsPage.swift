@@ -1,3 +1,4 @@
+import AppCore
 import HubKit
 import SubsonicKit
 import SwiftUI
@@ -50,7 +51,7 @@ struct AdminSettingsPage: View {
         }
         .environment(hub)
         .sheet(item: $hub.sheet) { page in
-            HubSheetView(page: page).environment(hub)
+            HubSheetView(page: page).environment(hub).hubSheetChrome(page)
         }
         .task(id: account.client.map(HubIdentity.init)) { await openWaiting() }
     }
@@ -126,7 +127,7 @@ struct SpotifyKeySection: View {
                     HStack {
                         TextField("Spotify Client ID", text: $typed)
                             .font(.system(size: 14, design: .monospaced))
-                            .textInputAutocapitalization(.never)
+                            .plainTextEntry()
                             .autocorrectionDisabled()
                             .submitLabel(.go)
                             .onSubmit { Task { await save() } }

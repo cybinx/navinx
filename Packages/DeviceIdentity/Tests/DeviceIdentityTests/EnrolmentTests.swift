@@ -86,6 +86,13 @@ func makeFlow(
 
 @MainActor
 struct EnrolmentTests {
+    /// The same as the server's `missing.device_key` (`test_missing.py` has the same pair).
+    @Test func theInstallsMarkIsItsIdHashed() {
+        let defaults = UserDefaults(suiteName: "n107-\(UUID())")!
+        defaults.set("00000000-0000-4000-8000-00000000ABCD", forKey: DeviceRecords.installKey)
+        #expect(DeviceRecords(defaults: defaults).installMark == "f5302e1cfd1112255aba6ca55b280226")
+    }
+
     @Test func noInviteThenOneArrives() async {
         let api = FakeEnroll(hellos: [.answer(invited)])
         let flow = makeFlow(api, hello: notInvited)

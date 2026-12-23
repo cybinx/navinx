@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -7,6 +8,7 @@ struct NewView: View {
     @Environment(AccountModel.self) private var account
     @Environment(ToastCenter.self) private var toasts
     @Environment(PlayerModel.self) private var player
+    @Environment(\.hingePosture) private var hinge
 
     /// Kept by `MainTabView`, so now playing can open a page here.
     @Binding var path: [LibraryRoute]
@@ -61,6 +63,8 @@ struct NewView: View {
         .padding(.bottom, 40)
     }
 
+    /// On the Duo the featured cards start at the page's gutter: centred, its wide displays left the room before the first
+    /// card empty (N105). Upright a card fills the page, so nothing moves there.
     private var hero: some View {
         ArrivalsSection(
             load: model.hero,
@@ -71,9 +75,9 @@ struct NewView: View {
             emptyMessage: "Albums you add to your server will be featured here.",
             emptyIcon: "music.note.square.stack"
         ) {
-            FeaturedHeroPlaceholder(pageWidth: pageWidth)
+            FeaturedHeroPlaceholder(pageWidth: pageWidth, startsAtEdge: hinge != .none)
         } content: { albums in
-            FeaturedHero(albums: albums, pageWidth: pageWidth, onOpen: open, onPlay: play)
+            FeaturedHero(albums: albums, pageWidth: pageWidth, startsAtEdge: hinge != .none, onOpen: open, onPlay: play)
         }
     }
 

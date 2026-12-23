@@ -1,3 +1,4 @@
+import AppCore
 import ImportKit
 import PlaybackKit
 import SubsonicKit
@@ -100,6 +101,8 @@ struct PlaylistView: View {
                 Text("Playlist not found").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // Play, Shuffle and a song tapped here are plays of this playlist (D385).
+        .environment(\.playlistPlayedFrom, seed.id)
         .background(Palette.background)
         .toolbarTitleDisplayMode(mode == .reordering ? .inlineLarge : .inline)
         .navigationBarBackButtonHidden(mode == .reordering)
@@ -114,7 +117,7 @@ struct PlaylistView: View {
         .onAppear(perform: loadMissing)
         .onChange(of: account.active?.accountKey.mark) { loadMissing() }
         // The list changed elsewhere: Check Again by itself may have added songs to this playlist (N84,
-        // D332), which the page then loads from the server.
+        // D352), which the page then loads from the server.
         .onReceive(NotificationCenter.default.publisher(for: MissingMusicModel.changed)) { notice in
             guard MissingMusicModel.isFor(notice, account: missing.account) else { return }
             missing.reload()
@@ -122,8 +125,6 @@ struct PlaylistView: View {
                 Task { await load() }
             }
         }
-        // A failed write drops the ones behind it, whose grey rows come back.
-        .onChange(of: failures) { addingEntries = [] }
         .alert("Add this version?", isPresented: Binding(get: { closeArrival != nil }, set: { if !$0 { closeArrival = nil } }), presenting: closeArrival) { arrival in
             Button("Not Now", role: .cancel) {}
             Button("Add") { Task { await insert(arrival) } }
@@ -542,7 +543,8 @@ struct PlaylistView: View {
 
     /// The arrived song into the playlist at the grey row's place, through the page's own queue of
     /// writes; it leaves the Missing Music list once the server has it.
-    private func insert(_ arrival: Arrival) async {
+    /// `isPicked`: the user picked the song themselves, so it goes in whatever stands there.
+    private func insert(_ arrival: Arrival, isPicked: Bool = false) async {
         guard let client = account.client, isFromServer else { return }
         let song: Song
         do {
@@ -553,8 +555,17 @@ struct PlaylistView: View {
         }
         // As the page is now, after the wait.
         guard let playlist, let group = missing.list.groups.first(where: { $0.id == arrival.group }),
-              group.entries.contains(where: { $0.id == arrival.entry.id }) else { return }
+              group.entries.contains(where: { $0.id == arrival.entry.id }),
+              // Tapped twice, or Check Again has it: its write is on its way.
+              !addingEntries.contains(arrival.entry.id) else { return }
         let songs = playlist.songs ?? []
+        // Already at its place (another device with the same list, N109): only the grey row goes. Not while a
+        // write is on its way: the page then shows songs the server may still refuse.
+        if !isPicked, queued == 0, MissingAdding.isThere(arrival, group: group, in: songs.map(\.id)) {
+            withAnimation { missing.update { $0.added(arrival) } }
+            toasts.show("\"\(song.title)\" is already in \(playlist.name)", checkmark: true)
+            return
+        }
         let placed = MissingAdding.placed(arrival, group: group, into: songs.map(\.id))
         var withSong = songs
         withSong.insert(song, at: placed.index)
@@ -566,12 +577,8 @@ struct PlaylistView: View {
             // Check Again by itself waits for this write (N84).
             MissingMusicModel.writesUnderWay += 1
             defer { MissingMusicModel.writesUnderWay -= 1 }
-            do {
-                try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
-            } catch {
-                addingEntries.remove(entryID)
-                throw error
-            }
+            // A failure lets go of the entry once the page is back as the server has it (`send`).
+            try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
             missing.update { $0.added(arrival) }
             addingEntries.remove(entryID)
         }
@@ -582,7 +589,7 @@ struct PlaylistView: View {
     private func choose(_ song: Song, for entry: MissingEntry) {
         guard let group = missing.list.groups.first(where: { $0.entries.contains { $0.id == entry.id } }) else { return }
         let arrival = MissingAdding.chosen(songID: song.id, title: song.title, album: song.album, for: entry, in: group)
-        Task { await insert(arrival) }
+        Task { await insert(arrival, isPicked: true) }
     }
 
     /// Check Again for the whole playlist (C116), with the same rules as a grey row's tap: the sure ones go
@@ -606,36 +613,44 @@ struct PlaylistView: View {
                 toasts.show("Couldn't be checked with your server.")
                 return
             }
-            if !sure.isEmpty { insertAll(sure) }
-            toasts.show(MissingAdding.summary(added: sure.count, toReview: close.count, stillMissing: total - found.arrivals.count))
+            let settled = sure.isEmpty ? nil : insertAll(sure)
+            let there = settled?.alreadyThere.count ?? 0
+            toasts.show(MissingAdding.summary(added: settled?.added.count ?? 0, alreadyThere: there, toReview: close.count, stillMissing: total - found.arrivals.count))
             if !close.isEmpty { reviewing = close }
         }
     }
 
     /// Every sure arrival into the playlist at its grey row's place, in one write through the page's queue;
     /// they leave the Missing Music list once the server has them, and the page loads the songs after.
-    private func insertAll(_ arrivals: [Arrival]) {
-        guard let playlist, isFromServer else { return }
+    /// The ones already at their place (N109) only leave the list; with nothing else, nothing is written.
+    private func insertAll(_ arrivals: [Arrival]) -> MissingPlacement.Settled? {
+        guard let playlist, isFromServer else { return nil }
+        // Not the ones a tap is adding already.
+        let arrivals = arrivals.filter { !addingEntries.contains($0.entry.id) }
         let groups = MissingPlacement.groups(in: missing.list, playlistID: playlist.id)
-        let ids = MissingAdding.placedAll(arrivals, groups: groups, into: (playlist.songs ?? []).map(\.id))
+        let settled = MissingAdding.settledAll(arrivals, groups: groups, into: (playlist.songs ?? []).map(\.id), trustsSongs: queued == 0)
+        func takeOff() {
+            missing.update { list in
+                for arrival in arrivals.sorted(by: { $0.entry.position < $1.entry.position }) { list.added(arrival) }
+            }
+        }
+        guard !settled.added.isEmpty else {
+            withAnimation { takeOff() }
+            return settled
+        }
+        let ids = settled.songIDs
         let entryIDs = Set(arrivals.map(\.entry.id))
         addingEntries.formUnion(entryIDs)
         write(before: playlist, success: nil, failure: "Error adding song") { client in
             MissingMusicModel.writesUnderWay += 1
             defer { MissingMusicModel.writesUnderWay -= 1 }
-            do {
-                try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
-            } catch {
-                addingEntries.subtract(entryIDs)
-                throw error
-            }
-            missing.update { list in
-                for arrival in arrivals.sorted(by: { $0.entry.position < $1.entry.position }) { list.added(arrival) }
-            }
+            try await MissingAdding.add(playlistID: playlist.id, songIDs: ids, writer: ImportServerLink(client: client))
+            takeOff()
             addingEntries.subtract(entryIDs)
             // The new songs come from the server once the writes are done.
             reloadsAfterWrites = true
         }
+        return settled
     }
 
     /// The swipe's Forget: off the Missing Music list (as its Remove), nothing on the server changes.
@@ -760,6 +775,8 @@ struct PlaylistView: View {
             playlist = (try? await account.client?.playlist(id: id)) ?? before
             // After the restore, so a write made meanwhile is dropped too.
             failures += 1
+            // The writes behind this one are dropped too: their grey rows come back.
+            addingEntries = []
         }
     }
 }

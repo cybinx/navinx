@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -176,6 +177,7 @@ struct HomeView: View {
         }
         // On the Duo the row stops at the side strip instead of running under the clock (C17).
         .scrollClipDisabled()
+        .scrollsToPageEdges()
         .clippedToPages()
     }
 
@@ -200,7 +202,7 @@ struct HomeView: View {
             if category.showsMusic { quickAccess(shown) }
             if category.showsPlaylists, showsPinnedPlaylists {
                 ForEach(favoriteRows(shown)) { playlist in
-                    songSection(playlist.name, playlist.songs ?? []) { path.append(.playlist(playlist)) }
+                    songSection(playlist.name, playlist.songs ?? [], playlistID: playlist.id) { path.append(.playlist(playlist)) }
                 }
             }
             if category.showsMusic, !shown.latestAlbums.isEmpty { jumpBackIn(shown.latestAlbums) }
@@ -304,8 +306,9 @@ struct HomeView: View {
         }
     }
 
-    /// Flutter `_buildMixSection`: a card plays the row as a queue, from that song.
-    private func songSection(_ title: String, _ songs: [Song], onShowAll: (() -> Void)? = nil) -> some View {
+    /// Flutter `_buildMixSection`: a card plays the row as a queue, from that song. A favourite playlist's
+    /// row (`playlistID`) is a play of that playlist (D385).
+    private func songSection(_ title: String, _ songs: [Song], playlistID: String? = nil, onShowAll: (() -> Void)? = nil) -> some View {
         HorizontalSection(title: title, posterSide: posterSide, onShowAll: onShowAll) {
             // By place: a playlist can hold a song twice, and the same ID twice breaks the row.
             ForEach(Array(songs.prefix(12).enumerated()), id: \.offset) { _, song in
@@ -314,16 +317,17 @@ struct HomeView: View {
                     subtitle: song.artist,
                     coverArt: song.coverArt,
                     size: posterSide,
-                    onTap: { play(song, in: songs) },
-                    onPlay: { play(song, in: songs) }
+                    onTap: { play(song, in: songs, playlistID: playlistID) },
+                    onPlay: { play(song, in: songs, playlistID: playlistID) }
                 )
             }
         }
     }
 
-    private func play(_ song: Song?, in songs: [Song]) {
+    private func play(_ song: Song?, in songs: [Song], playlistID: String? = nil) {
         guard let song else { return }
         player.playSong(song, playlist: songs)
+        if let playlistID { PlaylistPlays.record(playlistID, profile: account.active) }
     }
 
     /// Flutter `_buildLoadingState`.

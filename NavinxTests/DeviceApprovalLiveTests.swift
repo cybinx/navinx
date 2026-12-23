@@ -1,3 +1,4 @@
+@testable import AppCore
 import DeviceIdentity
 import Foundation
 import SubsonicKit

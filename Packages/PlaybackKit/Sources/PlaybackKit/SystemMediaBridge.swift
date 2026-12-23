@@ -1,3 +1,5 @@
+// The iPhone's bridge (the Mac's is `SystemMediaBridgeMac.swift`, the same API with `NSImage` covers).
+#if os(iOS)
 @preconcurrency import AVFoundation
 @preconcurrency import MediaPlayer
 import SubsonicKit
@@ -9,6 +11,9 @@ import UIKit
 public final class SystemMediaBridge {
     private let player: PlayerModel
     private let artwork: @MainActor (Song) async -> UIImage?
+    /// Brings what was playing last to the player, signing in first (N125, the app's): Play from headphones or the car
+    /// with nothing in the player. It doesn't play it: the player does, if that's still wanted (N127).
+    public var playFromNothing: (@MainActor () async -> Void)?
     private var artworkSongID: String?
     private var artworkImage: UIImage?
     private var artworkTask: Task<Void, Never>?
@@ -22,7 +27,7 @@ public final class SystemMediaBridge {
         self.player = player
         self.artwork = artwork
         Self.setUpSession()
-        player.activateSession = { try? AVAudioSession.sharedInstance().setActive(true) }
+        player.activateSession = { Self.activateSession() }
         player.onNowPlayingChange = { [weak self] in self?.update() }
         observeSession()
         registerRemoteCommands()
@@ -41,10 +46,43 @@ public final class SystemMediaBridge {
         // N87, for everyone since N89 (D367): the long-form policy the own engine's renderer needs for buffered
         // AirPlay 2 and CarPlay (no category options go with it; the lock screen's info and buttons it asks for
         // are published below as always). Where the system refuses it, the session is set up as before.
-        if (try? AVAudioSession.sharedInstance().setCategory(
-            .playback, mode: .default, policy: .longFormAudio, options: []
-        )) != nil { return }
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, policy: .longFormAudio, options: [])
+            return
+        } catch {
+            PlaybackLog.log.error("session: long-form policy refused (\(PlaybackLog.describe(error), privacy: .public))")
+        }
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+    }
+
+    /// Before audio starts. A refusal (the app in the background while another app or the car holds the
+    /// audio, say) used to go unseen; it's logged (N90), with where the app stood and where the sound goes.
+    private static func activateSession() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+        } catch {
+            PlaybackLog.log.error("""
+                session: activation refused (\(PlaybackLog.describe(error), privacy: .public); app \(appState, privacy: .public); \
+                output \(outputs, privacy: .public))
+                """)
+        }
+    }
+
+    /// The app's state, for the log.
+    private static var appState: String {
+        switch UIApplication.shared.applicationState {
+        case .active: "active"
+        case .inactive: "inactive"
+        case .background: "background"
+        @unknown default: "unknown"
+        }
+    }
+
+    /// Where the sound goes, as the ports' kinds (`CarAudio`, `Speaker`, `BluetoothA2DPOutput`, `AirPlay`…), never
+    /// their names (a car's or a speaker's name can be a person's), for the log.
+    private static var outputs: String {
+        let kinds = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+        return kinds.isEmpty ? "none" : kinds.joined(separator: ",")
     }
 
     // MARK: What's showing
@@ -83,6 +121,12 @@ public final class SystemMediaBridge {
         MPNowPlayingInfoCenter.default().playbackState = player.isPlaying ? .playing : .paused
     }
 
+    /// The current song's cover again: a better one came (N110). The one showing stays until it's here.
+    public func reloadArtwork() {
+        guard let song = player.currentSong, song.id == artworkSongID else { return }
+        loadArtwork(for: song)
+    }
+
     private func loadArtwork(for song: Song) {
         artworkTask?.cancel()
         artworkTask = Task {
@@ -118,12 +162,17 @@ public final class SystemMediaBridge {
         center.skipForwardCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = false
 
-        Self.register(center.playCommand) { [weak self] in self?.player.play() }
-        Self.register(center.pauseCommand) { [weak self] in self?.player.pause() }
-        Self.register(center.togglePlayPauseCommand) { [weak self] in self?.player.playOrPause() }
-        Self.register(center.stopCommand) { [weak self] in self?.player.stop() }
-        Self.register(center.nextTrackCommand) { [weak self] in self?.player.skipNext() }
-        Self.register(center.previousTrackCommand) { [weak self] in self?.player.skipPrevious() }
+        // N103: each press in the log (the lock screen, the car, Siri, headphones all come this way), so a stuck song
+        // can be read against what was pressed.
+        Self.register(center.playCommand, "play") { [weak self] in self?.play() }
+        Self.register(center.pauseCommand, "pause") { [weak self] in self?.player.pause() }
+        Self.register(center.togglePlayPauseCommand, "play/pause") { [weak self] in
+            guard let self else { return }
+            player.isPlaying ? player.pause() : play()
+        }
+        Self.register(center.stopCommand, "stop") { [weak self] in self?.player.stop() }
+        Self.register(center.nextTrackCommand, "next") { [weak self] in self?.player.skipNext() }
+        Self.register(center.previousTrackCommand, "previous") { [weak self] in self?.player.skipPrevious() }
         Self.registerSeek(center.changePlaybackPositionCommand) { [weak self] seconds in
             self?.player.seek(to: seconds)
         }
@@ -135,13 +184,21 @@ public final class SystemMediaBridge {
         }
     }
 
+    /// Play. With nothing in the player (the system started the app for this press, with no window), it's made ready
+    /// first (`playFromNothing`).
+    private func play() {
+        if let playFromNothing { player.play(after: playFromNothing) } else { player.play() }
+    }
+
     // `nonisolated`, for the same reason as `makeArtwork`.
     private nonisolated static func register(
         _ command: MPRemoteCommand,
+        _ name: String,
         _ action: @escaping @MainActor @Sendable () -> Void
     ) {
         command.isEnabled = true
         command.addTarget { @Sendable _ in
+            PlaybackLog.log.notice("remote: \(name, privacy: .public)")
             Task { @MainActor in action() }
             return .success
         }
@@ -199,12 +256,24 @@ public final class SystemMediaBridge {
         if #available(iOS 27.0, *) {
             sessionTokens = [
                 center.addObserver(of: session, for: .didBecomeInactive) { [weak self] message in
-                    if case .systemInterruption = message.deactivationResult {
+                    // N103: every one in the log, the app's own deactivations too.
+                    switch message.deactivationResult {
+                    case .systemInterruption(let context):
+                        PlaybackLog.log.notice("session: became inactive (system interruption, reason \(context.reason.rawValue, privacy: .public))")
                         self?.player.handleInterruptionBegan()
+                    case .appDeactivated:
+                        PlaybackLog.log.notice("session: became inactive (the app's own)")
+                    @unknown default:
+                        PlaybackLog.log.notice("session: became inactive (unknown)")
                     }
                 },
                 center.addObserver(of: session, for: .resumptionRecommendation) { [weak self] message in
-                    self?.player.handleInterruptionEnded(shouldResume: message.recommendation == .shouldResume)
+                    let resumes = message.recommendation == .shouldResume
+                    PlaybackLog.log.notice("session: resumption recommended (shouldResume \(resumes, privacy: .public))")
+                    self?.player.handleInterruptionEnded(shouldResume: resumes)
+                },
+                center.addObserver(of: session, for: .didBecomeActive) { _ in
+                    PlaybackLog.log.notice("session: became active")
                 },
             ]
         }
@@ -213,8 +282,22 @@ public final class SystemMediaBridge {
             object: session,
             queue: .main
         ) { [weak self] notification in
-            guard SystemMediaBridge.isOutputLost(notification.userInfo) else { return }
-            Task { @MainActor in self?.player.handleOutputLost() }
+            let reason = (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+            let isLost = SystemMediaBridge.isOutputLost(notification.userInfo)
+            Task { @MainActor in
+                // N90: where the sound went (the car connecting is one), for the log; N103: why, by name.
+                let name = SystemMediaBridge.routeChangeName(reason)
+                PlaybackLog.log.notice("""
+                    session: route changed (\(name, privacy: .public), reason \(reason, privacy: .public); now \
+                    \(SystemMediaBridge.outputs, privacy: .public); playing \(self?.player.isPlaying ?? false, privacy: .public))
+                    """)
+                if isLost {
+                    self?.player.handleOutputLost()
+                } else {
+                    // N103: the system may have thrown away what the own engine had enqueued; the next Play refills.
+                    self?.player.handleRouteChanged("route changed: \(name)")
+                }
+            }
         }
         // The system's media services restarted: every player and the session's set-up are gone.
         resetObserver = center.addObserver(
@@ -223,6 +306,7 @@ public final class SystemMediaBridge {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
+                PlaybackLog.log.error("session: media services were reset")
                 SystemMediaBridge.setUpSession()
                 self?.player.handleMediaServicesReset()
             }
@@ -238,12 +322,28 @@ public final class SystemMediaBridge {
         ) { [weak self] notification in
             let change = SessionInterruption(userInfo: notification.userInfo)
             Task { @MainActor in
+                if let change { PlaybackLog.log.notice("session: interruption \(String(describing: change), privacy: .public)") }
                 switch change {
                 case .began: self?.player.handleInterruptionBegan()
                 case .ended(let shouldResume): self?.player.handleInterruptionEnded(shouldResume: shouldResume)
                 case nil: break
                 }
             }
+        }
+    }
+
+    /// A route change's reason by name, for the log (N103).
+    nonisolated static func routeChangeName(_ raw: UInt) -> String {
+        switch AVAudioSession.RouteChangeReason(rawValue: raw) {
+        case .newDeviceAvailable: "new device"
+        case .oldDeviceUnavailable: "old device gone"
+        case .categoryChange: "category change"
+        case .override: "override"
+        case .wakeFromSleep: "wake from sleep"
+        case .noSuitableRouteForCategory: "no suitable route"
+        case .routeConfigurationChange: "configuration change"
+        case .unknown: "unknown"
+        default: "other"
         }
     }
 
@@ -275,23 +375,4 @@ enum SessionInterruption: Equatable, Sendable {
         }
     }
 }
-
-/// The lock screen's text and timing.
-enum NowPlayingInfo {
-    /// `speed` is the rate the lock screen's clock runs at while playing; the default rate stays 1.
-    static func make(
-        song: Song, duration: TimeInterval, position: TimeInterval, isPlaying: Bool, speed: Double = 1
-    ) -> [String: Any] {
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: song.title,
-            MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : TimeInterval(song.duration ?? 0),
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? speed : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
-            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
-        ]
-        if let artist = song.artist { info[MPMediaItemPropertyArtist] = artist }
-        if let album = song.album { info[MPMediaItemPropertyAlbumTitle] = album }
-        return info
-    }
-}
+#endif

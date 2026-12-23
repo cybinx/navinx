@@ -18,6 +18,12 @@ public struct Album: Sendable, Hashable, Identifiable, Decodable {
     public var artists: [ArtistCredit]?
     public var starred: Bool
     public var songs: [Song]
+    /// The release's types as tagged (OpenSubsonic `releaseTypes`: "album", "ep", "single", then any
+    /// secondary ones such as "compilation"); nil if the server sends none, empty if untagged.
+    public var releaseTypes: [String]?
+    /// When it first came out (OpenSubsonic `originalReleaseDate`), and this edition (`releaseDate`).
+    public var originalReleaseDate: ReleaseDate?
+    public var releaseDate: ReleaseDate?
 
     public init(
         id: String,
@@ -32,7 +38,10 @@ public struct Album: Sendable, Hashable, Identifiable, Decodable {
         created: Date? = nil,
         artists: [ArtistCredit]? = nil,
         starred: Bool = false,
-        songs: [Song] = []
+        songs: [Song] = [],
+        releaseTypes: [String]? = nil,
+        originalReleaseDate: ReleaseDate? = nil,
+        releaseDate: ReleaseDate? = nil
     ) {
         self.id = id
         self.name = name
@@ -47,6 +56,9 @@ public struct Album: Sendable, Hashable, Identifiable, Decodable {
         self.artists = artists
         self.starred = starred
         self.songs = songs
+        self.releaseTypes = releaseTypes
+        self.originalReleaseDate = originalReleaseDate
+        self.releaseDate = releaseDate
     }
 
     public init(from decoder: any Decoder) throws {
@@ -64,6 +76,9 @@ public struct Album: Sendable, Hashable, Identifiable, Decodable {
         artists = ArtistCredit.expand(c.list("artists"))
         starred = c.has("starred")
         songs = c.list("song") ?? []
+        releaseTypes = c.list("releaseTypes", of: String.self)
+        originalReleaseDate = c.object("originalReleaseDate", as: ReleaseDate.self)?.nonEmpty
+        releaseDate = c.object("releaseDate", as: ReleaseDate.self)?.nonEmpty
     }
 
     /// `m:ss`, or empty without a duration (Flutter `Album.formattedDuration`).
@@ -75,6 +90,32 @@ public struct Album: Sendable, Hashable, Identifiable, Decodable {
     /// The artists to show: credited artists, else `artist` split, else `artistID`.
     public var displayArtists: [ArtistCredit] {
         ArtistCredit.list(artists, fallbackName: artist, fallbackID: artistID)
+    }
+}
+
+/// A release's date, any part of which may be missing (OpenSubsonic `ItemDate`; Navidrome sends `{}`
+/// when it has none).
+public struct ReleaseDate: Sendable, Hashable, Codable {
+    public var year: Int?
+    public var month: Int?
+    public var day: Int?
+
+    public init(year: Int? = nil, month: Int? = nil, day: Int? = nil) {
+        self.year = year
+        self.month = month
+        self.day = day
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.lenient()
+        year = c.int("year")
+        month = c.int("month")
+        day = c.int("day")
+    }
+
+    /// Nil when no part is known.
+    var nonEmpty: ReleaseDate? {
+        year == nil && month == nil && day == nil ? nil : self
     }
 }
 

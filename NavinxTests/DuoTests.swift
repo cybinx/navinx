@@ -55,3 +55,19 @@ struct NowPlayingCornersTests {
         #expect(bare == (18, 34))
     }
 }
+
+/// New's featured cards (N105): from the page's gutter on the Duo, centred elsewhere.
+struct HeroPlacementTests {
+    @Test func theDuoStartsAtTheGutterAndAPhoneIsCentred() {
+        #expect(HeroPlacement.margin(pageWidth: 951, card: 420, startsAtEdge: true) == 16)
+        #expect(HeroPlacement.margin(pageWidth: 750, card: 420, startsAtEdge: false) == 165)
+        // Upright the card fills the page: the two are the same.
+        #expect(HeroPlacement.margin(pageWidth: 382, card: 350, startsAtEdge: false) == 16)
+    }
+
+    @Test func theLastDotIsLitAtTheRowsEnd() {
+        #expect(HeroPlacement.dot(current: nil, count: 6, isAtEnd: false) == 0)
+        #expect(HeroPlacement.dot(current: 3, count: 6, isAtEnd: false) == 3)
+        #expect(HeroPlacement.dot(current: 4, count: 6, isAtEnd: true) == 5)
+    }
+}

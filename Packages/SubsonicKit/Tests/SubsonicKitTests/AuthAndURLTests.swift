@@ -38,6 +38,19 @@ import Testing
         #expect(ServerConfig.normalize(normal, defaultScheme: "https") == normal)
     }
 
+    /// N109: a form's address with no scheme is tried as https, with its port and path; http is only ever typed.
+    @Test func aTypedAddressWithoutASchemeIsHTTPS() {
+        for (raw, full) in [("music.example.com", "https://music.example.com"), (" nas:4533 ", "https://nas:4533"),
+                            ("music.example.com/sub", "https://music.example.com/sub"), ("nas/x?u=http://y", "https://nas/x?u=http://y")] {
+            #expect(ServerConfig.typed(raw)?.address == full)
+            #expect(ServerConfig.typed(raw)?.assumedHTTPS == true)
+        }
+        #expect(ServerConfig.typed("http://nas:4533")?.address == "http://nas:4533")
+        #expect(ServerConfig.typed("HTTPS://Music.Example.com")?.assumedHTTPS == false)
+        #expect(ServerConfig.typed("ftp://nas") == nil)
+        #expect(ServerConfig.typed("http:/nas") == nil)
+    }
+
     /// A user and password in the address, even with a `#` or `?` in that password.
     @Test func findsAUserInTheAddress() {
         #expect(ServerConfig.hasUserInfo("https://me:pw@host"))

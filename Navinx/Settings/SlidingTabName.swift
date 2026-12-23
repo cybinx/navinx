@@ -71,7 +71,7 @@ struct SlidingTabName: View {
             }
             .overlay(alignment: .leading) {
                 if moves {
-                    TimelineView(.animation) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { context in
                         Text(text)
                             .font(font)
                             .fixedSize()

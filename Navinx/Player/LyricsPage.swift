@@ -1,3 +1,4 @@
+import AppCore
 import Lyrics
 import PlaybackKit
 import SwiftUI
@@ -5,45 +6,6 @@ import SwiftUI
 // run off it: the Translation module (Swift 5 mode) has no annotations for that. The session is used only
 // inside the closure, one call at a time.
 @preconcurrency import Translation
-
-/// Flutter's lyrics settings (`PlayerUiSettingsService`, `StorageService`), with its keys and
-/// defaults. Their switches are C11's; until then they stay at the defaults.
-nonisolated enum LyricsSettings {
-    static let softensOtherLines = "lyrics_blur_unfocused"
-    static let alignment = "lyrics_alignment"
-    static let glowsCurrentLine = "lyrics_glow_effect"
-    static let holdsScreenAwake = "lyrics_keep_screen_on"
-    static let showsCurrentLineCapsule = "player_show_live_lyric_under_artwork"
-    static let lrclibFallback = "lrclib_fallback"
-    /// Now playing's Translate button (C38); not in Flutter.
-    static let translate = "lyrics_translate"
-
-    /// Off until the user says yes (D179, unlike Flutter's on by default): the question on the lyrics
-    /// page or the Settings switch. Downloads follow the same answer and never ask.
-    static var usesLRCLib: Bool { usesLRCLib(in: .standard) }
-
-    static func usesLRCLib(in defaults: UserDefaults) -> Bool {
-        LyricsLookupPermission.allows(answer: defaults.object(forKey: lrclibFallback) as? Bool)
-    }
-}
-
-/// Whether lyrics may be looked up on LRCLIB (D179): asked once, the first time the lyrics page shows a
-/// song with none. The answer is `LyricsSettings.lrclibFallback`: absent until asked, then `true` or `false`.
-nonisolated enum LyricsLookupPermission {
-    static let title = "Look for lyrics online?"
-    static let message = "Your server has no lyrics for this song. Navinx can look them up on LRCLIB (lrclib.net), a free public lyrics service. Only the artist and song title are sent. You can change this in Settings → Playback."
-    static let allowTitle = "Look Up Lyrics"
-    static let declineTitle = "Not Now"
-
-    /// Never answered is no.
-    static func allows(answer: Bool?) -> Bool { answer ?? false }
-
-    /// The question shows only on the lyrics page, online, never answered, once the current song's
-    /// lyrics have loaded (`lines` not nil) and came back empty.
-    static func asks(answer: Bool?, isLyricsPageShowing: Bool, lines: [LyricLine]?, linesAreForCurrentSong: Bool, isOnline: Bool) -> Bool {
-        answer == nil && isLyricsPageShowing && isOnline && linesAreForCurrentSong && lines?.isEmpty == true
-    }
-}
 
 /// Flutter's lyrics page in `PageView`: a spinner, "No lyrics available", or the lines.
 struct LyricsPage: View {
@@ -203,6 +165,10 @@ private struct LyricsList: View {
 
 /// Flutter `LyricsLineWidget`. Its word-by-word drawing isn't carried over: nothing fills word timings.
 /// A translation (C38) sits under its line, smaller and dimmer; the two take the line's look as one.
+/// N105, D396 (the owner): a line is laid out the same whether it is to come, current or past. Every line has the current
+/// line's weight, line spacing and room (they were a step lighter and tighter until sung, so a line could break its rows
+/// elsewhere as it became current, and those under it moved); only its strength, glow, blur and scale change, which move
+/// nothing.
 private struct LyricLineView: View {
     let text: String
     let translation: String?
@@ -229,9 +195,8 @@ private struct LyricLineView: View {
         let isCurrent = state == .current
         VStack(alignment: isCentered ? .center : .leading, spacing: 6) {
             Text(text)
-                .font(.system(size: 24, weight: isCurrent ? .heavy : .bold))
-                // Flutter's line heights: about 34 pt, and 36 pt for the current line.
-                .lineSpacing(isCurrent ? 6.5 : 5)
+                .font(.system(size: 24, weight: .heavy))
+                .lineSpacing(6.5)
             if let translation {
                 Text(translation)
                     .font(.system(size: 17, weight: .semibold))
@@ -248,7 +213,7 @@ private struct LyricLineView: View {
         .blur(radius: blur)
         .frame(maxWidth: .infinity, alignment: isCentered ? .center : .leading)
         .scaleEffect(isCurrent ? 1.05 : 1, anchor: isCentered ? .center : .leading)
-        .padding(.vertical, isCurrent ? 15.5 : 14.5)
+        .padding(.vertical, 15.5)
         .padding(.horizontal, 24)
         // Flutter's 250 ms `easeOutBack` for the scale and 300 ms cross-fade, as one.
         .animation(.timingCurve(0.34, 1.56, 0.64, 1, duration: 0.25), value: isCurrent)
@@ -256,15 +221,17 @@ private struct LyricLineView: View {
     }
 }
 
-/// Flutter `InterludeDotsWidget`: pulsing dots, going out one by one as the next line nears.
+/// Flutter `InterludeDotsWidget`: pulsing dots, going out one by one as the next line nears. Their room stays once they
+/// are out (N105): it closed a second before the next line, and every line under it jumped up.
 private struct InterludeDots: View {
     let timeLeft: TimeInterval
 
     var body: some View {
         let visible = LyricsTimeline.visibleDots(timeLeft: timeLeft)
-        Group {
+        // (A stack, not a group: a group with nothing in it takes no room, whatever frame it's given.)
+        ZStack(alignment: .leading) {
             if visible > 0 {
-                TimelineView(.animation) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 60)) { context in
                     let cycle = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
                     HStack(spacing: 14) {
                         ForEach(0..<3, id: \.self) { index in
@@ -272,10 +239,9 @@ private struct InterludeDots: View {
                         }
                     }
                 }
-                .frame(height: 40)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40, alignment: .leading)
         .animation(.easeInOut(duration: 0.5), value: visible)
         .accessibilityHidden(true)
     }

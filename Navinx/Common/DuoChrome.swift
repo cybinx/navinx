@@ -29,7 +29,7 @@ private let duoLog = Logger(subsystem: "com.cybinx.navinx.app", category: "duo")
 // there with a little jiggle; the unfold runs the other way, down the strip and left into the capsule
 // (`DuoDrop`). Landscape's small capsule keeps C26's straight melt.
 //
-// C87 (the owner: "all animations should be reversible"): the drop's progress is driven frame by frame
+// C87 (every animation is reversible): the drop's progress is driven frame by frame
 // (`ProgressDrive`), so the top of the page reached mid-fold, or a scroll down mid-unfold, turns it round where
 // it is (the gate swaps the running animation for its reverse, `ChromeGate.reverse`). The circle's long press
 // (0.22 s) widens its own glass to the left into Previous, Play/Pause and Next as the art slides along its
@@ -216,7 +216,7 @@ final class DuoChrome {
         withAnimation(Self.controlsIn) { showsControls = false } completion: { done?() }
     }
 
-    /// C87 (the owner: about 0.5 s from the touch to open, "attached to the icon"): after the 0.22 s press, the
+    /// C87 (about 0.5 s from the touch to open, attached to the icon): after the 0.22 s press, the
     /// glass widens out of the circle in 0.28 s with a little bounce, and closes back without one. A spring, so
     /// a press or a tap mid-way plays it back from where it is.
     static let controlsOut = Animation.spring(duration: 0.28, bounce: 0.12)
@@ -441,8 +441,8 @@ final class DuoChrome {
             && running == nil
     }
 
-    /// A hold on the folded Search (C87, the owner: "you should be able to HOLD the search button to bring them
-    /// back; this temporarily hides the album circle under the tabs"): the group spreads out as at the top of
+    /// A hold on the folded Search (C87: holding the Search button brings them
+    /// back, and hides the album circle under the tabs meanwhile): the group spreads out as at the top of
     /// the page and the circle slides down under the rail's top tab, still folded. The page moving brings it
     /// back (`scrolled`); the top of the page unfolds everything as before.
     func holdSearch() {
@@ -586,6 +586,7 @@ final class ProgressDrive: NSObject {
         }
         guard link == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.runsAtFullRate()
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -626,7 +627,7 @@ final class ProgressDrive: NSObject {
 /// 3. **Settle**: it lands round and jiggles, a damped squash and stretch, as a drop settling.
 /// The unfold runs legs 2 and 1 backwards, from `landing` to 0.
 nonisolated enum DuoDrop {
-    // C82 (the owner: "needs to feel faster"): 0.7 s, from 0.9 (0.22, 0.26, 0.42); the unfold 0.4 s, from 0.48.
+    // C82 (it needed to feel faster): 0.7 s, from 0.9 (0.22, 0.26, 0.42); the unfold 0.4 s, from 0.48.
     static let runTime: Double = 0.18
     static let riseTime: Double = 0.22
     static let settleTime: Double = 0.30
@@ -713,14 +714,14 @@ nonisolated enum DuoPark {
     }
 }
 
-/// Where the circle goes when something stands over its place (C104, D280 (9); the owner: "the app decides where it
-/// goes"). Its place at rest is above the rail's top tab. The rules, in order:
+/// Where the circle goes when something stands over its place (C104, D280 (9): the app decides where it
+/// goes). Its place at rest is above the rail's top tab. The rules, in order:
 /// 1. **The keyboard** up over it: the circle rises to `keyboardGap` above the keyboard's top edge.
 /// 2. **The strip's own things above it** (the page's buttons there, and the system's clock, camera and Wi-Fi at the
 ///    strip's top): it keeps `clearance` below the lowest of them. If its place, at rest or raised by the keyboard,
 ///    would run into them, it moves down into the middle of the room between them and the rail (or the keyboard),
 ///    with at least `squeezeGap` on each side: it never stands over an app control or the tabs (D273) (C107).
-/// 3. C107 (the owner, 1.1.1 (8): "in the artists page the circle seems to get covered by the tabs bar"): C104 sent
+/// 3. C107 (1.1.1 (8): on the artist page the circle seemed covered by the tab bar): C104 sent
 ///    the circle away under the rail when there was no room, which looks like the tab bar covering it. It never goes
 ///    under the rail now: with no room left even in the middle (the playlist's Select mode, five buttons), it fades
 ///    out where it is (`away`), and back in when there is room. (Standing beside the strip was tried: it covered
@@ -784,8 +785,8 @@ nonisolated enum DuoCirclePlace {
     }
 }
 
-/// How far the circle rises while a tab in the rail is held (C92, D273, the owner: "the enlarged tab and the circle
-/// never overlap"). The system's press lens grows the held tab (and lets it slide along the rail), up into the
+/// How far the circle rises while a tab in the rail is held (C92, D273: the enlarged tab and the circle
+/// never overlap). The system's press lens grows the held tab (and lets it slide along the rail), up into the
 /// circle 12 pt above the top tab. Rather than guess its size, `RailPress` reads the top of what the rail draws on
 /// every frame of the press and the circle keeps `clearance` above it, so it rises with the lens on the system's
 /// own spring and comes back down with it. At rest the rail's glass is 10 pt below the circle: no lift.
@@ -973,10 +974,10 @@ struct DuoFoldedPlayerBar: View {
     /// The gap between the circle and the rail's top tab button (C30 bug 20: it was 10, which with the
     /// button's own room above its icon left the cover 31 pt above the first tab's icon, more than the 23 pt
     /// between the tabs' icons). The rail's glass starts 2 pt above its top button (measured on the inner
-    /// display), so the circle stood 4 pt clear of the rail's glass rather than 8. C82 (the owner: "a little
-    /// further from the tabs"): 12, the smaller circle 10 pt clear of the rail's glass.
+    /// display), so the circle stood 4 pt clear of the rail's glass rather than 8. C82 (a little
+    /// further from the tabs): 12, the smaller circle 10 pt clear of the rail's glass.
     static let railGap: CGFloat = 12
-    /// C82 (the owner: "the outer glass circle about the same size as the art is now"): 44, from 56, and the
+    /// C82 (the outer glass circle about the size the art had): 44, from 56, and the
     /// cover in it 32, from 44, which keeps the 6 pt ring of glass round it.
     static let circleSize: CGFloat = 44
     static let artSize: CGFloat = DuoCircleControlsLayout.artSize
@@ -1486,8 +1487,8 @@ private struct FoldedIdentity: ViewModifier {
 
 // MARK: The circle's controls (C82, C87)
 
-/// Where the circle's controls stand (C87, the owner: "attached to the icon and more appropriately sized to the
-/// album art circle"; "the art moves to the LEFT and the controls get revealed"): one glass row the circle's
+/// Where the circle's controls stand (C87: attached to the icon and sized to the
+/// album art circle; the art moves to the left and the controls are revealed): one glass row the circle's
 /// height, its trailing edge the circle's, grown out of the circle to the left. The art rides its leading edge
 /// (6 pt in, as in the circle); Previous, Play/Pause and Next follow, 36 pt each, revealed as the art passes.
 nonisolated enum DuoCircleControlsLayout {

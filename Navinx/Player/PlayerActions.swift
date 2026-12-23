@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -24,18 +25,23 @@ extension PlayerModel {
         }
     }
 
-    /// A playlist cover's play disc (Flutter `_playPlaylist`). Offline, its downloaded songs (C10).
-    func playPlaylist(_ playlist: Playlist, client: SubsonicClient?, toasts: ToastCenter, downloads: DownloadModel? = nil) async {
+    /// A playlist cover's play disc (Flutter `_playPlaylist`). Offline, its downloaded songs (C10). A start
+    /// is a play of the playlist for `profile`'s Recently played sort (D385).
+    func playPlaylist(
+        _ playlist: Playlist, client: SubsonicClient?, toasts: ToastCenter, downloads: DownloadModel? = nil, profile: ServerProfile?
+    ) async {
         do {
             guard let client else {
                 let songs = (downloads?.playlist(id: playlist.id)?.songs ?? []).filter { downloads?.isDownloaded($0.id) == true }
                 guard !songs.isEmpty else { throw SubsonicError.network }
                 playInOrder(songs)
+                PlaylistPlays.record(playlist.id, profile: profile)
                 return
             }
             let songs = try await client.playlist(id: playlist.id).songs ?? []
             guard !songs.isEmpty else { throw SubsonicError.invalidResponse }
             playInOrder(songs)
+            PlaylistPlays.record(playlist.id, profile: profile)
         } catch is CancellationError {
         } catch {
             toasts.show("Error loading songs")
@@ -53,18 +59,6 @@ extension PlayerModel {
     func addPlaylistToQueue(_ playlist: Playlist, client: SubsonicClient?, toasts: ToastCenter) async {
         guard let songs = try? await client?.playlist(id: playlist.id).songs, !songs.isEmpty else { return }
         queueUpAll(songs, toasts: toasts)
-    }
-}
-
-extension SystemMediaBridge {
-    /// The bridge for the app, with lock-screen covers from the shared image cache.
-    static func forApp(player: PlayerModel, account: AccountModel) -> SystemMediaBridge {
-        SystemMediaBridge(player: player) { song in
-            // Flutter's size for the lock screen; a downloaded cover first.
-            let local = OfflineCovers.shared.file(for: song.coverArt)
-            guard let url = local ?? account.client?.coverArtURL(song.coverArt ?? song.id, size: 800) else { return nil }
-            return await ArtworkCache.shared.image(url: url, maxPixel: 800)
-        }
     }
 }
 

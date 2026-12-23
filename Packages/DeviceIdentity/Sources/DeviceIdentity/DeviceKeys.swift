@@ -34,8 +34,9 @@ public protocol DeviceKeyStore: Sendable {
     func remove(profile: UUID)
 }
 
-/// Keys in the Secure Enclave where there is one (a phone), not exportable; a Keychain key elsewhere (the
-/// simulator). Both are readable after the first unlock, so background playback and downloads can use
+/// Keys in the Secure Enclave where there is one (a phone, an Apple silicon Mac), not exportable; a
+/// Keychain key elsewhere (the simulator). Every call goes through `KeychainQuery` (the Mac's
+/// data-protection keychain, with no fall back to the login keychain). Both are readable after the first unlock, so background playback and downloads can use
 /// them with the phone locked, and never leave this device (`ThisDeviceOnly`). Key items are
 /// `kSecClassKey` and certificates `kSecClassCertificate`, so the launch's Keychain tidy-up, which looks
 /// only at generic passwords, never touches them.
@@ -51,13 +52,13 @@ public struct KeychainDeviceKeys: DeviceKeyStore {
 
     public func key(for profile: UUID) -> (any DeviceKey)? {
         var result: CFTypeRef?
-        let status = SecItemCopyMatching([
+        let status = SecItemCopyMatching(KeychainQuery.make([
             kSecClass: kSecClassKey,
             kSecAttrKeyClass: kSecAttrKeyClassPrivate,
             kSecAttrApplicationTag: Self.tag(profile),
             kSecReturnRef: true,
             kSecMatchLimit: kSecMatchLimitOne,
-        ] as CFDictionary, &result)
+        ]), &result)
         guard status == errSecSuccess, let result, CFGetTypeID(result) == SecKeyGetTypeID() else { return nil }
         return KeychainKey(privateKey: result as! SecKey)
     }
@@ -86,9 +87,9 @@ public struct KeychainDeviceKeys: DeviceKeyStore {
         } else {
             privateAttributes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         }
-        attributes[kSecPrivateKeyAttrs] = privateAttributes
+        attributes[kSecPrivateKeyAttrs] = KeychainQuery.attributes(privateAttributes)
         var error: Unmanaged<CFError>?
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+        guard let key = SecKeyCreateRandomKey(KeychainQuery.make(attributes), &error) else {
             throw Failure(status: OSStatus((error?.takeRetainedValue()).map(CFErrorGetCode) ?? Int(errSecParam)))
         }
         return KeychainKey(privateKey: key)
@@ -105,12 +106,12 @@ public struct KeychainDeviceKeys: DeviceKeyStore {
             throw Failure(status: errSecDecode)
         }
         let label = Self.label(profile)
-        let status = SecItemAdd([
+        let status = SecItemAdd(KeychainQuery.make([
             kSecClass: kSecClassCertificate,
             kSecValueRef: made,
             kSecAttrLabel: label,
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ] as CFDictionary, nil)
+        ]), nil)
         if status == errSecDuplicateItem {
             // Kept already: fine under this profile's label (the same answer twice), refused under another's.
             guard certificates(labelled: label).contains(where: { $0.data == certificate }) else {
@@ -120,21 +121,21 @@ public struct KeychainDeviceKeys: DeviceKeyStore {
             throw Failure(status: status)
         }
         for old in certificates(labelled: label) where old.data != certificate {
-            SecItemDelete([kSecClass: kSecClassCertificate, kSecValuePersistentRef: old.reference] as CFDictionary)
+            SecItemDelete(KeychainQuery.make([kSecClass: kSecClassCertificate, kSecValuePersistentRef: old.reference]))
         }
     }
 
     /// Every certificate kept under `label`: its DER and a reference to that one item.
     private func certificates(labelled label: String) -> [(data: Data, reference: Data)] {
         var result: CFTypeRef?
-        let status = SecItemCopyMatching([
+        let status = SecItemCopyMatching(KeychainQuery.make([
             kSecClass: kSecClassCertificate,
             kSecAttrLabel: label,
             kSecReturnData: true,
             kSecReturnPersistentRef: true,
             kSecReturnAttributes: true,
             kSecMatchLimit: kSecMatchLimitAll,
-        ] as CFDictionary, &result)
+        ]), &result)
         guard status == errSecSuccess, let items = result as? [[String: Any]] else { return [] }
         return items.compactMap { item in
             guard let data = item[kSecValueData as String] as? Data,
@@ -144,33 +145,33 @@ public struct KeychainDeviceKeys: DeviceKeyStore {
     }
 
     public func hasCertificate(for profile: UUID) -> Bool {
-        SecItemCopyMatching([
+        SecItemCopyMatching(KeychainQuery.make([
             kSecClass: kSecClassCertificate,
             kSecAttrLabel: Self.label(profile),
             kSecMatchLimit: kSecMatchLimitOne,
-        ] as CFDictionary, nil) == errSecSuccess
+        ]), nil) == errSecSuccess
     }
 
     public func identity(for profile: UUID) -> SecIdentity? {
         guard hasCertificate(for: profile) else { return nil }
         var result: CFTypeRef?
-        let status = SecItemCopyMatching([
+        let status = SecItemCopyMatching(KeychainQuery.make([
             kSecClass: kSecClassIdentity,
             kSecAttrApplicationTag: Self.tag(profile),
             kSecReturnRef: true,
             kSecMatchLimit: kSecMatchLimitOne,
-        ] as CFDictionary, &result)
+        ]), &result)
         guard status == errSecSuccess, let result, CFGetTypeID(result) == SecIdentityGetTypeID() else { return nil }
         return (result as! SecIdentity)
     }
 
     public func removeCertificate(for profile: UUID) {
-        SecItemDelete([kSecClass: kSecClassCertificate, kSecAttrLabel: Self.label(profile)] as CFDictionary)
+        SecItemDelete(KeychainQuery.make([kSecClass: kSecClassCertificate, kSecAttrLabel: Self.label(profile)]))
     }
 
     public func remove(profile: UUID) {
         removeCertificate(for: profile)
-        SecItemDelete([kSecClass: kSecClassKey, kSecAttrApplicationTag: Self.tag(profile)] as CFDictionary)
+        SecItemDelete(KeychainQuery.make([kSecClass: kSecClassKey, kSecAttrApplicationTag: Self.tag(profile)]))
     }
 }
 

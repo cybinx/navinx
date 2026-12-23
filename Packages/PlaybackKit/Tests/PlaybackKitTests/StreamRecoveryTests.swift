@@ -25,8 +25,10 @@ import Testing
     @Test func theDecisions() {
         var recovery = StreamRecovery()
         let start = Date(timeIntervalSince1970: 0)
-        func fails(_ entry: UUID, at position: TimeInterval = 10, playing: Bool = true, network: Bool = true) -> Bool {
-            recovery.failed(entry: entry, at: position, wasPlaying: playing, isNetwork: network, now: start)
+        func fails(
+            _ entry: UUID, at position: TimeInterval = 10, playing: Bool = true, network: Bool = true, after seconds: TimeInterval = 0
+        ) -> Bool {
+            recovery.failed(entry: entry, at: position, wasPlaying: playing, isNetwork: network, now: start + seconds)
         }
         func reload(_ entry: UUID, after seconds: TimeInterval = 0) -> StreamRecovery.Plan? {
             recovery.attempt(current: entry, now: start + seconds)
@@ -35,12 +37,20 @@ import Testing
         // Not the network's, or not playing: stopped, as before.
         #expect(!fails(entry, network: false))
         #expect(!fails(entry, playing: false))
-        // Three reloads of one place, then it stays stopped.
-        for _ in 0..<StreamRecovery.attemptLimit {
+        // Reloads of one place, gently, for five minutes from its first failure (N123), then it stays stopped.
+        for wait in [5, 10, 20, 30, 30, 30] {
             #expect(fails(entry))
+            #expect(recovery.pause(.seconds(5)) == .seconds(wait))
             #expect(reload(entry)?.position == 10)
         }
-        #expect(!fails(entry))
+        #expect(!fails(entry, after: StreamRecovery.waitLimit))
+        // Three reloads at least, however long the first took (a long tunnel).
+        let tunnel = UUID()
+        for index in 0..<StreamRecovery.attemptLimit {
+            #expect(fails(tunnel, after: Double(index) * 290))
+            #expect(reload(tunnel, after: Double(index) * 290 + 280) != nil)
+        }
+        #expect(!fails(tunnel, after: 900))
         // Another song has its own; 30 s played after a reload counts afresh.
         let other = UUID()
         #expect(fails(other, at: 0))
@@ -95,19 +105,21 @@ import Testing
         #expect(rig.player.isPlaying)
     }
 
-    @Test func itGivesUpAfterThreeReloads() async throws {
+    @Test func itGivesUpAfterFiveMinutesOfReloads() async throws {
         let network = Network()
         network.isUp = true
         let rig = try makeRig(network)
         rig.player.playSong(song("a"))
-        for reload in 1...StreamRecovery.attemptLimit {
+        let reloads = StreamRecovery.attemptLimit + 2
+        for reload in 1...reloads {
             rig.engine.send(.failed("Lost", isNetwork: true))
             #expect(await eventually { rig.engine.loaded.count == 1 + reload })
         }
+        rig.clock.advance(StreamRecovery.waitLimit)
         rig.engine.send(.failed("Lost", isNetwork: true))
         #expect(!rig.player.isPlaying && !rig.player.isLoading)
         try await settle()
-        #expect(rig.engine.loaded.count == 1 + StreamRecovery.attemptLimit)
+        #expect(rig.engine.loaded.count == 1 + reloads)
     }
 
     @Test func aNetworkBackTooLateLeavesItStopped() async throws {
@@ -140,22 +152,23 @@ import Testing
         rig.player.skipNext()
         rig.player.networkReturned()
         try await settle()
-        // The lined-up song took over (the gapless change); "a" isn't loaded again.
-        #expect(rig.player.currentSong?.id == "b" && rig.engine.loadedSongIDs == ["a", "a"])
+        // The next song is loaded and plays (N125: handed over by the stopped engine, it was silent); "a" isn't again.
+        #expect(rig.player.currentSong?.id == "b" && rig.engine.loadedSongIDs == ["a", "a", "b"])
+        #expect(rig.player.isPlaying && rig.engine.isPlaying)
 
         rig.engine.send(.failed("Lost", isNetwork: true))
         rig.player.stop()
         rig.player.networkReturned()
         try await settle()
-        #expect(rig.engine.loaded.count == 2)
+        #expect(rig.engine.loaded.count == 3)
 
         rig.player.play()
-        #expect(rig.engine.loadedSongIDs == ["a", "a", "b"])
+        #expect(rig.engine.loadedSongIDs == ["a", "a", "b", "b"])
         rig.engine.send(.failed("Lost", isNetwork: true))
         rig.player.reset()
         rig.player.networkReturned()
         try await settle()
-        #expect(rig.engine.loaded.count == 3 && !rig.player.isPlaying)
+        #expect(rig.engine.loaded.count == 4 && !rig.player.isPlaying)
     }
 
     // MARK: Offline mode by itself (C73)
@@ -198,28 +211,5 @@ import Testing
         rig.player.connect(client: try makeClient(server: rig.server), profileID: "profile", checksServerQueue: false)
         #expect(await eventually { rig.engine.loaded.count == 2 })
         #expect(rig.engine.loadedSongIDs == ["a", "a"] && rig.player.isPlaying)
-    }
-
-    /// The app's own engine: the failure comes from the child playing, the reload goes to it.
-    @Test func theCrossfadeEngineIsLoadedAgainToo() async throws {
-        let children = [FakeEngine(), FakeEngine()]
-        let engine = CrossfadeEngine(children: children, step: .milliseconds(5))
-        let player = PlayerModel(
-            engine: engine, defaults: UserDefaults(suiteName: "PlaybackKitTests-\(UUID().uuidString)")!,
-            queueFile: FileManager.default.temporaryDirectory.appending(path: "PlaybackKitTests-\(UUID().uuidString)/queue.json")
-        )
-        player.connect(client: try makeClient(server: FakeServer()), profileID: "profile")
-        let network = Network()
-        player.isNetworkAvailable = { network.isUp }
-        player.recoveryWaits = (.milliseconds(5), .milliseconds(5))
-        player.playSong(song("a"), playlist: songs("a", "b"))
-        children[0].send(.playing(true))
-        children[0].send(.position(42))
-        children[0].send(.failed("Lost"))
-        #expect(player.isPlaying && player.isLoading)
-        network.isUp = true
-        player.networkReturned()
-        #expect(await eventually { children[0].loaded.count == 2 })
-        #expect(children[0].loadedSongIDs == ["a", "a"] && children[0].loadStarts.last == 42 && children[0].isPlaying)
     }
 }

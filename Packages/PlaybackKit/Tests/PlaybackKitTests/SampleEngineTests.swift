@@ -3,8 +3,7 @@ import Foundation
 import Testing
 @testable import PlaybackKit
 
-/// Navinx's own engine (N87) on FLAC tones written to disk, through both sets of renderer calls: what
-/// `QueuePlayerEngineTests` asks of today's engine, where it applies, and the own engine's own.
+/// Navinx's own engine (N87) on FLAC tones written to disk, through both sets of renderer calls.
 @MainActor
 @Suite(.serialized) struct SampleEngineTests {
     private final class Log {
@@ -85,6 +84,7 @@ import Testing
         let elapsed = (clock.now - started) / .seconds(1)
         let place = engine.currentTime ?? 0
         #expect(abs(elapsed - 0.5 - place) < 0.6)
+        print("N90PROBE receiver=\(usesReceiver) renewals=\(engine.outputRenewals) elapsed=\(elapsed) place=\(place)")
         engine.stop()
     }
 
@@ -214,23 +214,114 @@ import Testing
         engine.stop()
     }
 
-    @Test func aFileThatIsNotFLACIsGivenBack() async throws {
+    private func oggFile() throws -> URL {
+        let url = try TestAudio.directory().appending(path: "\(UUID().uuidString).ogg")
+        try Data("OggS".utf8 + [UInt8](repeating: 0, count: 200)).write(to: url)
+        return url
+    }
+
+    private func failures(_ log: Log) -> Int {
+        log.events.count { if case .failed = $0 { true } else { false } }
+    }
+
+    /// N97: a song that can't play is asked for in another form, and goes on in it where it stood.
+    @Test func aStandInTakesOverWhereTheSongStood() async throws {
         let (engine, log) = makeEngine(true)
-        var given: [(SongSource, TimeInterval?)] = []
-        engine.onUnplayable = { given.append(($0, $1)) }
-        let other = try TestAudio.tone(seconds: 1, flac: false)
+        let (other, whole, after) = (try oggFile(), try tone(5), try tone(3))
+        var asked: [(SongSource, Bool)] = []
+        engine.standIn = {
+            asked.append(($0, $1))
+            return SongSource(url: whole)
+        }
         engine.load(other, start: 2, next: nil)
-        #expect(await eventually(.seconds(5)) { given.count == 1 })
-        #expect(given.first?.0.url == other)
-        #expect(given.first?.1 == 2)
-        #expect(!log.events.contains { if case .failed = $0 { true } else { false } })
-        // And as the song lined up next: given back with no start, the current song ending as if alone.
-        given = []
+        engine.setNext(SongSource(url: after), crossfade: Crossfade(length: 1, listedDuration: 5))
+        engine.play()
+        #expect(await eventually(.seconds(5)) { engine.isSoundingNow })
+        #expect(asked.count == 1 && asked.first?.0.url == other && asked.first?.1 == true)
+        #expect((engine.currentTime ?? 0) >= 2 && log.durations == [5])
+        // The song lined up next is still lined up, crossfaded.
+        #expect(await eventually(.seconds(10)) { log.contains(.advanced) })
+        #expect(engine.isOverlapping && log.durations.last == 3)
+        #expect(failures(log) == 0 && !log.contains(.playing(false)))
+        engine.stop()
+    }
+
+    /// Lined up next, its stand-in is lined up in its place, before the end; each is asked for once.
+    @Test func aStandInIsLinedUpForTheNextSong() async throws {
+        let (engine, log) = makeEngine(true)
+        let other = try oggFile()
+        let whole = try tone(3)
+        var asked: [Bool] = []
+        engine.standIn = {
+            asked.append($1)
+            return $0.url == other ? SongSource(url: whole) : nil
+        }
+        engine.load(try tone(1.5), start: 0, next: other)
+        engine.play()
+        #expect(await eventually(.seconds(10)) { log.contains(.advanced) && engine.isSoundingNow })
+        #expect(asked == [false] && log.durations.last == 3)
+        #expect(!log.contains(.ended) && failures(log) == 0)
+        engine.stop()
+    }
+
+    /// With nothing to play in its place the song fails, once; as the song lined up next the current one ends as if
+    /// alone (the player then starts it, and it fails).
+    @Test func withNoStandInTheSongFails() async throws {
+        let (engine, log) = makeEngine(true)
+        let other = try oggFile()
+        var asked = 0
+        engine.standIn = { _, _ in
+            asked += 1
+            return nil
+        }
+        engine.load(other, start: 0, next: nil)
+        engine.play()
+        #expect(await eventually(.seconds(5)) { failures(log) == 1 })
+        #expect(asked == 1 && log.contains(.playing(false)) && engine.hasItem)
+        log.events = []
         engine.load(try tone(0.5), start: 0, next: other)
         engine.play()
-        #expect(await eventually(.seconds(5)) { given.count == 1 && given[0].1 == nil })
         #expect(await eventually(.seconds(10)) { log.contains(.ended) })
-        #expect(!log.contains(.advanced))
+        #expect(asked == 2 && !log.contains(.advanced) && failures(log) == 0)
+    }
+
+    /// N97: the feed reads up to 30 s ahead, so a downloaded song damaged near its start stops the feed while the one
+    /// before it still plays: that one plays on, and the damaged one's stand-in follows it.
+    @Test func aNextSongThatBreaksWhileTheCurrentOnePlaysDoesntStopIt() async throws {
+        let (engine, log) = makeEngine(true)
+        // AAC whose packets turn to nonsense, and which then breaks off (N124: damage alone plays as up to 3 s of silence).
+        let broken = try TestAudio.directory().appending(path: "\(UUID().uuidString).m4a")
+        var sound = try Data(contentsOf: try ToolboxDecodingTests.encoded(kAudioFormatMPEG4AAC, seconds: 12))
+        let audio = try #require(sound.range(of: Data("mdat".utf8)))
+        sound = sound.prefix((audio.upperBound + sound.count) / 2) + Data(repeating: 0xFF, count: 4000)
+        try sound.write(to: broken)
+        let current = try tone(2.5)
+        let whole = try tone(3)
+        var asked: [(URL, Bool)] = []
+        engine.standIn = {
+            asked.append(($0.url, $1))
+            return SongSource(url: whole)
+        }
+        engine.load(current, start: 0, next: broken)
+        engine.play()
+        #expect(await eventually(.seconds(5)) { asked.count == 1 })
+        #expect(asked.first?.0 == broken && asked.first?.1 == false && !log.contains(.advanced))
+        #expect(await eventually(.seconds(10)) { log.contains(.advanced) && engine.isSoundingNow })
+        #expect(log.durations.last == 3 && failures(log) == 0 && !log.contains(.playing(false)))
+        engine.stop()
+    }
+
+    /// N92: an MP3 (its encoder's delay and padding trimmed) joins a WAV, both decoded by AudioToolbox.
+    @Test func anMP3PlaysThroughAndJoinsAWAV() async throws {
+        let (engine, log) = makeEngine(true)
+        let mp3 = try ToolboxDecodingTests.mp3
+        let wav = try ToolboxDecodingTests.pcm("wav", bits: 16, channels: 2, seconds: 0.5)
+        engine.load(mp3, start: 0, next: wav)
+        #expect(await eventually(.seconds(5)) { log.durations.first.map { abs($0 - Double(120 * 1152 - 1152) / 44100) < 0.001 } ?? false })
+        engine.play()
+        #expect(await eventually(.seconds(10)) { log.contains(.advanced) })
+        #expect(await eventually(.seconds(5)) { log.contains(.ended) })
+        #expect(!log.events.contains { if case .failed = $0 { true } else { false } })
     }
 
     @Test func aMissingFileFails() async throws {
@@ -257,156 +348,108 @@ import Testing
     }
 }
 
-/// `EngineRouter` (N87) on two fake engines: which engine a song goes to, and the hand-overs between them.
+/// N90: a renderer that has failed is never used again. Before N90 the own engine kept its one renderer for the
+/// app's life, so after a failure (in the car: a start in the background, an interruption) every song failed until
+/// Navinx was closed and opened again.
 @MainActor
-@Suite struct EngineRouterTests {
-    private let flac = SongSource(url: URL(string: "https://music.example/rest/stream?id=flac")!, timing: .progressiveFromStart)
-    private let flac2 = SongSource(url: URL(string: "https://music.example/rest/stream?id=flac2")!, timing: .progressiveFromStart)
-    private let mp3 = SongSource(url: URL(string: "https://music.example/rest/stream?id=mp3")!, timing: .progressive)
-
-    private func makeRouter() -> (EngineRouter, classic: FakeEngine, own: FakeEngine, events: () -> [AudioEngineEvent]) {
-        let classic = FakeEngine()
-        let own = FakeEngine()
-        let router = EngineRouter(classic: classic, own: own) { $0.timing == .progressiveFromStart }
-        let box = EventBox()
-        router.onEvent = { box.events.append($0) }
-        return (router, classic, own, { box.events })
-    }
-
-    private final class EventBox {
+@Suite(.serialized) struct FailedOutputTests {
+    private final class Log {
         var events: [AudioEngineEvent] = []
+        var failures: Int { events.filter { if case .failed = $0 { true } else { false } }.count }
+        func contains(_ event: AudioEngineEvent) -> Bool { events.contains(event) }
     }
 
-    @Test func aSongGoesToTheEngineThatPlaysItWithItsNextWhenBothAreForIt() {
-        let (router, classic, own, _) = makeRouter()
-        router.load(flac, start: 3, next: flac2)
-        #expect(router.isOnOwnEngine)
-        #expect(own.loadedSources == [flac] && own.loadStarts == [3] && own.nextSource == flac2)
-        #expect(classic.loadedSources.isEmpty)
-        router.load(mp3, start: 0, next: nil)
-        #expect(!router.isOnOwnEngine)
-        #expect(own.stops == 1)
-        #expect(classic.loadedSources == [mp3])
+    private func makeEngine(_ usesReceiver: Bool = true) -> (SampleEngine, Log) {
+        let engine = SampleEngine(usesReceiver: usesReceiver)
+        engine.volume = 0
+        let log = Log()
+        engine.onEvent = { log.events.append($0) }
+        return (engine, log)
     }
 
-    @Test func aNextSongForTheOtherEngineIsHandedOverAtTheEnd() async {
-        let (router, classic, own, events) = makeRouter()
-        router.load(flac, start: 0, next: mp3)
-        router.play()
-        #expect(own.nextSource == nil)
-        own.send(.duration(100))
-        own.send(.position(50))
-        #expect(classic.loadedSources.isEmpty)
-        // Ten seconds before the end the other engine loads it, paused; nobody hears of that.
-        own.send(.position(91))
-        #expect(classic.loadedSources == [mp3] && !classic.isPlaying)
-        classic.send(.duration(200))
-        #expect(!events().contains(.duration(200)))
-        // The end: as the real engines say it, not playing first.
-        own.send(.playing(false))
-        own.send(.buffering(false))
-        own.send(.ended)
-        #expect(classic.isPlaying)
-        #expect(!router.isOnOwnEngine)
-        await Task.yield()
-        try? await Task.sleep(for: .milliseconds(20))
-        #expect(!events().contains(.ended) && !events().contains(.playing(false)))
-        #expect(Array(events().suffix(2)) == [.advanced, .duration(200)])
-        // The player lines up the song after it, on the engine now playing.
-        router.setNext(flac)
-        #expect(classic.nextSource == nil)
-        router.setNext(mp3)
-        #expect(classic.nextSource == mp3)
+    @Test(arguments: [true, false])
+    func aRendererThatFailsUnderASongIsReplacedAndTheSongPlaysOn(usesReceiver: Bool) async throws {
+        let (engine, log) = makeEngine(usesReceiver)
+        var sessions = 0
+        engine.onNewOutput = { sessions += 1 }
+        engine.load(try TestAudio.tone(seconds: 2), start: 0, next: nil)
+        engine.play()
+        #expect(await eventually(.seconds(5)) { (engine.currentTime ?? 0) > 0.3 })
+        engine.breakOutputForTests()
+        #expect(await eventually(.seconds(10)) { log.contains(.ended) })
+        #expect(engine.outputRenewals == 1)
+        // The session is asked for again before the new renderer starts.
+        #expect(sessions == 1)
+        #expect(log.failures == 0)
     }
 
-    @Test func aStopByTheSystemIsStillTold() async {
-        let (router, _, own, events) = makeRouter()
-        router.load(flac, start: 0, next: mp3)
-        router.play()
-        own.send(.playing(false))
-        own.send(.buffering(false))
-        #expect(await eventually { events().contains(.playing(false)) && events().contains(.buffering(false)) })
+    @Test func aPausedSongWhoseRendererFailedPlaysOnANewOne() async throws {
+        let (engine, log) = makeEngine()
+        engine.load(try TestAudio.tone(seconds: 1), start: 0, next: nil)
+        #expect(await eventually(.seconds(5)) { engine.hasItem && engine.currentTime == 0 })
+        try await Task.sleep(for: .milliseconds(300))
+        engine.breakOutputForTests()
+        engine.play()
+        #expect(await eventually(.seconds(10)) { log.contains(.ended) })
+        #expect(engine.outputRenewals == 1)
+        #expect(log.failures == 0)
     }
 
-    @Test func nextPressedHandsOverAtOnce() {
-        let (router, classic, own, events) = makeRouter()
-        router.load(mp3, start: 0, next: flac)
-        router.play()
-        #expect(classic.nextSource == nil)
-        router.advanceToNext()
-        #expect(router.isOnOwnEngine)
-        #expect(own.loadedSources == [flac] && own.isPlaying)
-        #expect(events().contains(.advanced))
-        #expect(classic.stops == 1)
+    @Test func aSongStartedAfterTheRendererFailedGetsANewOne() async throws {
+        let (engine, log) = makeEngine()
+        engine.breakOutputForTests()
+        engine.load(try TestAudio.tone(seconds: 0.5), start: 0, next: nil)
+        engine.play()
+        #expect(await eventually(.seconds(10)) { log.contains(.ended) })
+        #expect(engine.outputRenewals == 1)
+        #expect(log.failures == 0)
     }
 
-    @Test func anotherSpeedMovesTheSongToTodaysEngine() {
-        let (router, classic, own, _) = makeRouter()
-        router.load(flac, start: 0, next: flac2)
-        router.play()
-        own.clock = 42
-        router.setRate(1.5, preservesPitch: true)
-        #expect(!router.isOnOwnEngine)
-        #expect(classic.loadedSources == [flac] && classic.loadStarts == [42] && classic.isPlaying)
-        #expect(classic.nextSource == flac2)
-        #expect(classic.rate == 1.5)
-        // And the next loads stay there while the speed does.
-        router.load(flac2, start: 0, next: nil)
-        #expect(!router.isOnOwnEngine)
+    @Test func aRendererFailingAgainFailsTheSongOnceAndTheNextStartPlays() async throws {
+        let (engine, log) = makeEngine()
+        var breaksNewOnes = true
+        engine.onNewOutput = { if breaksNewOnes { engine.breakOutputForTests() } }
+        engine.load(try TestAudio.tone(seconds: 3), start: 0, next: nil)
+        engine.play()
+        #expect(await eventually(.seconds(5)) { (engine.currentTime ?? 0) > 0.3 })
+        engine.breakOutputForTests()
+        // One new renderer by itself; that one failing too, the song fails (as any failed song: it stops) once.
+        #expect(await eventually(.seconds(5)) { log.failures == 1 })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(log.failures == 1)
+        // The next start (the player's Play, a tap in the car) is on a new renderer, which works.
+        breaksNewOnes = false
+        log.events = []
+        engine.load(try TestAudio.tone(seconds: 0.5), start: 0, next: nil)
+        engine.play()
+        #expect(await eventually(.seconds(10)) { log.contains(.ended) })
+        #expect(log.failures == 0)
+    }
+}
+
+/// N91: what a source is and its gain don't make it another song; the ahead limit by bytes as well as seconds.
+@Suite struct EngineSeamTests {
+    @Test func aSourceIsTheSameWhateverIsKnownOfIt() {
+        let url = URL(string: "https://music.example/rest/stream?id=a")!
+        let plain = SongSource(url: url)
+        let known = SongSource(
+            url: url, kind: .untouched(suffix: "flac", contentType: "audio/flac"), gain: 0.5
+        )
+        #expect(plain == known)
+        #expect(plain.kind == .untouched(suffix: nil, contentType: nil) && plain.gain == 1)
+        #expect(SongSource(url: URL(fileURLWithPath: "/tmp/a.flac")).kind == .file)
+        #expect(SongSource.Kind.stream(.init(format: "raw"), suffix: "flac", contentType: nil, listedDuration: 200)
+            == .untouched(suffix: "flac", contentType: nil))
+        #expect(SongSource.Kind.stream(.init(maxBitRate: 192, format: "mp3"), suffix: "flac", contentType: nil, listedDuration: 200)
+            == .transcoded(format: "mp3", listedDuration: 200))
     }
 
-    /// M21 (D369): the Mac's AirPlay picker opened: today's engine for this song and every later one.
-    @Test func keepingToTodaysEngineMovesTheSongAndKeepsTheRest() {
-        let (router, classic, own, _) = makeRouter()
-        router.load(flac, start: 0, next: flac2)
-        router.play()
-        own.clock = 17
-        router.keepToClassic()
-        #expect(!router.isOnOwnEngine)
-        #expect(classic.loadedSources == [flac] && classic.loadStarts == [17] && classic.isPlaying)
-        #expect(classic.nextSource == flac2)
-        router.load(flac2, start: 0, next: nil)
-        #expect(!router.isOnOwnEngine)
-    }
-
-    @Test func aSongGivenBackMovesToTodaysEngineAndStaysThere() {
-        let (router, classic, own, _) = makeRouter()
-        router.load(flac, start: 5, next: flac2)
-        router.unplayable(flac, start: 5)
-        #expect(!router.isOnOwnEngine)
-        #expect(classic.loadedSources == [flac] && classic.loadStarts == [5] && !classic.isPlaying)
-        // The song after it is for the own engine: handed over at the end.
-        #expect(classic.nextSource == nil)
-        router.load(flac, start: 0, next: nil)
-        #expect(!router.isOnOwnEngine)
-        // Given back as the song lined up next: it waits for the end, on today's engine.
-        router.load(flac2, start: 0, next: mp3)
-        router.setNext(flac2)
-        _ = own
-    }
-
-    @Test func aCrossfadedNextSongLeavesTheOwnEngineAtTheEnd() {
-        let (router, classic, own, _) = makeRouter()
-        router.load(flac, start: 0, next: nil)
-        router.setNext(flac2, crossfade: Crossfade(length: 4, listedDuration: 100))
-        #expect(own.nextSource == nil)
-        own.send(.duration(100))
-        own.send(.position(95))
-        #expect(classic.loadedSources == [flac2])
-    }
-
-    @Test func theOwnEngineForEveryoneAndItsRule() throws {
-        let suite = "n89.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        // N87's switch, stored off by an earlier build: the own engine all the same, and the value goes.
-        defaults.set(false, forKey: OwnEngineChoice.retiredSwitchKey)
-        #expect(OwnEngineChoice.makeEngine(defaults: defaults) is EngineRouter)
-        #expect(defaults.object(forKey: OwnEngineChoice.retiredSwitchKey) == nil)
-        #expect(OwnEngineChoice.plays(flac, defaults: defaults))
-        #expect(!OwnEngineChoice.plays(mp3, defaults: defaults))
-        #expect(!OwnEngineChoice.plays(SongSource(url: flac.url, timing: .precise), defaults: defaults))
-        defaults.set(4, forKey: CrossfadeSettings.secondsKey)
-        #expect(!OwnEngineChoice.plays(flac, defaults: defaults))
+    @Test func theFeedStopsAtThirtySecondsOrSixteenMegabytes() {
+        let cd = SongFormat(sampleRate: 44100, channels: 2, channelLayout: FLACFormat.channelLayout(2), frameCount: 0)
+        #expect(SampleLine.aheadSeconds(cd) == 30)
+        let surround = SongFormat(sampleRate: 192_000, channels: 6, channelLayout: FLACFormat.channelLayout(6), frameCount: 0)
+        let seconds = SampleLine.aheadSeconds(surround)
+        #expect(abs(seconds - Double(16 << 20) / Double(192_000 * 6 * 4)) < 0.001)
+        #expect(seconds < 4)
     }
 }

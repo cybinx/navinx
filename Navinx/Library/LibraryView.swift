@@ -1,3 +1,4 @@
+import AppCore
 import Combine
 import PlaybackKit
 import SubsonicKit
@@ -19,7 +20,12 @@ struct LibraryView: View {
 
     /// Kept by `MainTabView`, so now playing can open an artist's page here.
     @Binding var path: [LibraryRoute]
-    @State private var sort: LibrarySort = .recents
+    /// The playlists' sort, a setting since D385 (the car follows it); Recently played until one is chosen.
+    @AppStorage(LibrarySort.storageKey) private var sort: LibrarySort = .recentlyPlayed
+    /// This device's playlist plays for the account (`PlaylistPlays`), read each time the page shows, so a
+    /// playlist played from elsewhere is in its place on coming back, and a play from here doesn't move
+    /// the row under the finger.
+    @State private var plays: [String: Date] = [:]
     @State private var isGrid = false
     /// The rows, built off the main actor once per change of `inputs` (as `SongCollectionView` does);
     /// nil until the first build.
@@ -35,7 +41,9 @@ struct LibraryView: View {
     }
 
     private var inputs: Inputs {
-        Inputs(sort: sort, source: .init(playlists: library.playlists, downloadedCount: downloads.downloadedIDs.count))
+        Inputs(sort: sort, source: .init(
+            playlists: library.playlists, downloadedCount: downloads.downloadedIDs.count, plays: sort == .recentlyPlayed ? plays : [:]
+        ))
     }
 
     var body: some View {
@@ -46,8 +54,8 @@ struct LibraryView: View {
                 content
             }
             // The list and the bar's setting, read again each time the Library's page shows (a playlist's
-            // Check Again, Forget or a pick changes the list).
-            .onAppear(perform: loadMissing)
+            // Check Again, Forget or a pick changes the list), and the playlist plays (D385).
+            .onAppear(perform: loadOnShow)
             // A separate task: a cancelled pull (the list changing under it) must not stop the load.
             .refreshable { await Task { await library.refresh() }.value }
             .keepsBottomRoom()
@@ -70,7 +78,7 @@ struct LibraryView: View {
         .environment(\.openLibraryRoute) { path.append($0) }
         // The library's sync, which Spotlight, Siri, the widgets and offline mode read.
         .task { await library.loadLibraryIfNeeded() }
-        .onChange(of: account.active?.accountKey.mark) { loadMissing() }
+        .onChange(of: account.active?.accountKey.mark) { loadOnShow() }
         // Check Again by itself (N84) or another page changed the list: the bar's count follows.
         .onReceive(NotificationCenter.default.publisher(for: MissingMusicModel.changed)) { notice in
             if MissingMusicModel.isFor(notice, account: missing.account) { missing.reload() }
@@ -110,9 +118,11 @@ struct LibraryView: View {
         }
     }
 
-    private func loadMissing() {
+    private func loadOnShow() {
         missing.load(account: account.active?.accountKey.mark)
         hidesMissingBar = MissingBarSetting.isHidden(profile: account.active?.id.uuidString)
+        let played = PlaylistPlays.dates(account: account.active?.accountKey.mark)
+        if played != plays { plays = played }
     }
 
     // MARK: The sort row
@@ -246,7 +256,7 @@ struct LibraryView: View {
     private func gridPlayDisc(_ item: LibraryEntry) -> some View {
         if case .playlist(let playlist) = item.kind {
             ArtPlayDisc {
-                Task { await player.playPlaylist(playlist, client: account.client, toasts: toasts, downloads: downloads) }
+                Task { await player.playPlaylist(playlist, client: account.client, toasts: toasts, downloads: downloads, profile: account.active) }
             }
         }
     }

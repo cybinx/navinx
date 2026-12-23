@@ -298,6 +298,7 @@ private actor FakeWriter: ImportWriter {
         let (outcome, remember) = await ImportWriting.run(plan, writer: writer)
         #expect(outcome.madePlaylists.map(\.name) == ["Calm"])
         #expect(outcome.failures.map(\.part) == ["Road Trip", "Liked Songs", "Albums", "Artists"])
+        #expect(ImportDoneHeading(outcome: outcome, remembered: remember).title == "Most of it is in.")
         // Road Trip is kept whole, its found songs with their IDs; the favourites are kept as found.
         var list = MissingList()
         list.add(remember)
@@ -446,7 +447,28 @@ private actor FakeWriter: ImportWriter {
         let heading = ImportDoneHeading(outcome: outcome, remembered: remember)
         #expect(heading.mark == .allIn && heading.title == "Your music is in." && heading.line == nil)
         let failed = await ImportWriting.run(plan, writer: FakeWriter(failingNames: ["Road Trip"]))
-        #expect(ImportDoneHeading(outcome: failed.outcome, remembered: failed.remember).title == "Most of it is in.")
+        // The one write there was failed: nothing is in (N109; it said "Most of it is in.").
+        #expect(ImportDoneHeading(outcome: failed.outcome, remembered: failed.remember).title == "Nothing was imported.")
+    }
+
+    @Test func everyWriteFailingSaysNothingWasImported() async {
+        let review = Self.review(acceptClose: false)
+        var choices = Self.allWait
+        choices[.playlist("p1")] = .importNow
+        choices[.savedSongs] = .importNow
+        choices[.albums] = .importNow
+        let plan = review.plan(choices: choices, ownedPlaylistNames: [])
+        let writer = FakeWriter(failingNames: ["Road Trip", "Calm"], failsFavourites: true)
+        let (outcome, remember) = await ImportWriting.run(plan, writer: writer)
+        #expect(outcome.wroteNothing && !outcome.failures.isEmpty)
+        let heading = ImportDoneHeading(outcome: outcome, remembered: remember)
+        #expect(heading.mark == .nothingIn)
+        #expect(heading.title == "Nothing was imported.")
+        #expect(heading.line == "Your server didn't take any of it. It's kept on your Missing Music list, so nothing is lost.")
+        // As the page says: Check Again there writes them.
+        var list = MissingList(groups: remember)
+        await writer.allowEverything()
+        #expect(await !ImportWriting.run(&list, writer: writer).wroteNothing)
     }
 
     @Test func aWholePlaylistIsMadeWhateverIsChosen() {

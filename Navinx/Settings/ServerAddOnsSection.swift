@@ -1,3 +1,4 @@
+import AppCore
 import DeviceIdentity
 import HubKit
 import SubsonicKit
@@ -149,7 +150,7 @@ struct ServerAddOnsSection: View {
             AddOnLightRow(name: "Device Approval", line: "Only devices the server approved can connect", light: lights.devices)
                 .accessibilityIdentifier("addOnDevices")
             SettingsRule()
-            AddOnLightRow(name: "Knock and HTTP/3", line: "The server stays silent until this iPhone knocks", light: lights.knock)
+            AddOnLightRow(name: "Knock and HTTP/3", line: "The server stays silent until this \(DeviceFacts.shortName) knocks", light: lights.knock)
                 .accessibilityIdentifier("addOnKnock")
             SettingsRule()
             AddOnLightRow(name: "Song Levels", line: "Equalizer bars that follow the song", light: lights.levels)

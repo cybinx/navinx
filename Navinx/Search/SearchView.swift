@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -273,6 +274,7 @@ struct SearchView: View {
             }
         }
         .scrollClipDisabled()
+        .scrollsToPageEdges()
         .frame(height: 44)
     }
 

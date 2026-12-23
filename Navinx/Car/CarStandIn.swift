@@ -92,6 +92,8 @@ final class CarStandIn: CarContent {
     }
 
     /// The album the playing song was played from, else the first; none when not ready.
+    var currentSongID: String? { current.map { Self.songID($0.index, in: $0.list) } }
+
     var currentSongAlbum: CarDestination? {
         guard let current, case .ready = state else { return nil }
         if case .album = current.list { return current.list }
@@ -253,8 +255,11 @@ final class CarStandIn: CarContent {
     private func songRow(_ index: Int, in list: CarDestination, album: Int) -> CarRow {
         CarRow(id: "s\(index)", title: "Track \(index + 1)", subtitle: Self.artistTitle(album % 9),
                cover: CarCover(id: "a\(album)"), action: .play(.songs(of: list, startAt: index)),
-               isCurrentSong: current.map { $0.list == list && $0.index == index } ?? false)
+               isCurrentSong: current.map { $0.list == list && $0.index == index } ?? false,
+               songID: Self.songID(index, in: list))
     }
+
+    private static func songID(_ index: Int, in list: CarDestination) -> String { "\(list)-\(index)" }
 
     /// With no screen left under this one, a row that would open plays instead.
     private func opening(_ destination: CarDestination, else request: PlayRequest, limits: CarLimits) -> CarAction {

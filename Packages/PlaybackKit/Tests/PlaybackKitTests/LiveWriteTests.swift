@@ -35,7 +35,7 @@ struct LiveWriteTests {
 
         let clock = TestClock()
         let player = PlayerModel(
-            engine: QueuePlayerEngine(),
+            engine: SampleEngine(),
             defaults: try #require(UserDefaults(suiteName: "LiveWriteTests-\(UUID().uuidString)")),
             queueFile: FileManager.default.temporaryDirectory.appending(path: "LiveWriteTests-\(UUID().uuidString).json"),
             now: { clock.date }

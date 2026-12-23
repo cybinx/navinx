@@ -78,7 +78,7 @@ import Testing
             wanted: wanted, allowance: .mobile, refused: [], streamURL: { stream($0.id) }, hasHead: { _ in false }
         )
         #expect(mobile.map(\.song.id) == ["q1"])
-        #expect(mobile.first?.bytes == Int64(250_000 + 512 * 1024))
+        #expect(mobile.first?.plan.first == Int64(250_000 + 512 * 1024))
         let nothing = HeadPreloader.plan(
             wanted: wanted, allowance: .none, refused: [], streamURL: { stream($0.id) }, hasHead: { _ in false }
         )

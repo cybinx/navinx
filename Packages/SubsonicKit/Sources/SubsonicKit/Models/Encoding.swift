@@ -89,6 +89,9 @@ extension Album: Encodable {
         try c.putList(artists, "artists")
         try c.putStarred(starred)
         try c.putList(songs, "song")
+        try c.putList(releaseTypes, "releaseTypes")
+        try c.put(originalReleaseDate, "originalReleaseDate")
+        try c.put(releaseDate, "releaseDate")
     }
 }
 

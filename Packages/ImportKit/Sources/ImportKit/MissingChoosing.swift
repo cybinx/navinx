@@ -13,20 +13,31 @@ extension MissingAdding {
     /// The playlist's songs with every one of `arrivals` in its place, for one write (Check Again on a
     /// playlist's page): each group's in the source's order, each after its neighbour as its grey row was.
     public static func placedAll(_ arrivals: [Arrival], groups: [MissingGroup], into songIDs: [String]) -> [String] {
-        var songs = songIDs
+        settledAll(arrivals, groups: groups, into: songIDs).songIDs
+    }
+
+    /// `placedAll`, telling the ones put in from the ones that already stood at their place (N109).
+    /// `trustsSongs` false: some of the songs are only shown, not confirmed by the server, so none counts as
+    /// there already and every arrival goes in.
+    public static func settledAll(_ arrivals: [Arrival], groups: [MissingGroup], into songIDs: [String], trustsSongs: Bool = true) -> MissingPlacement.Settled {
+        var result = MissingPlacement.Settled(songIDs: songIDs)
         for group in groups {
             let mine = arrivals.filter { $0.group == group.id }
                 .map { PlacedSong(entryID: $0.entry.id, songID: $0.foundID, position: $0.entry.position) }
             guard !mine.isEmpty else { continue }
-            songs = MissingPlacement.placing(mine, group: group, into: songs)
+            let settled = MissingPlacement.settling(mine, group: group, into: result.songIDs, trustsSongs: trustsSongs)
+            result.songIDs = settled.songIDs
+            result.added += settled.added
+            result.alreadyThere += settled.alreadyThere
         }
-        return songs
+        return result
     }
 
-    /// Check Again's short result: "3 added, 2 to review, 4 still missing". The parts with nothing in them
-    /// are left out, but for the first ("Nothing added").
-    public static func summary(added: Int, toReview: Int, stillMissing: Int) -> String {
+    /// Check Again's short result: "3 added, 1 already there, 2 to review, 4 still missing". The parts with
+    /// nothing in them are left out, but for the first ("Nothing added").
+    public static func summary(added: Int, alreadyThere: Int = 0, toReview: Int, stillMissing: Int) -> String {
         var parts = [added == 0 ? "Nothing added" : "\(added) added"]
+        if alreadyThere > 0 { parts.append("\(alreadyThere) already there") }
         if toReview > 0 { parts.append("\(toReview) to review") }
         if stillMissing > 0 { parts.append("\(stillMissing) still missing") }
         return parts.joined(separator: ", ")
@@ -61,20 +72,37 @@ extension ImportNames {
     }
 }
 
-/// The Missing Music list as the server's own page in the Library gets it (C116): every imported
-/// playlist's songs still missing, as playlist name, title, artist, album and length only (no IDs, no
-/// places, nothing about the phone), in parts small enough for one request each.
+/// The Missing Music list as the server's own page gets it (C116, N106): every imported playlist's songs
+/// still missing, then the missing liked songs, as playlist name, title, artist, album and length only
+/// (no IDs, no places, nothing about the phone), in parts small enough for one request each. Missing
+/// albums and artists aren't sent.
+///
+/// A liked song's playlist name is "" (D398): a server that doesn't know the mark still gets the five
+/// texts it expects, and no playlist can be mistaken for it, whatever it is called ("Liked Songs" too).
 public enum MissingShare {
     /// The most one part's items may take, as JSON.
     public static let partLimit = 30_000
+    /// What a server keeps of one list, in songs and in parts: liked songs only fill what the playlists
+    /// leave of it (D399). The playlists' own songs are always all sent.
+    static let mostSongs = 5_000
+    static let mostParts = 40
+    /// The playlist name of a liked song.
+    static let likedMark = ""
 
-    /// One song: `[playlist, title, artist, album, seconds]` (album "" and seconds 0 when unknown).
+    /// One song: `[playlist, title, artist, album, seconds]` (album "" and seconds 0 when unknown), the
+    /// playlists' first, then the liked ones.
     public static func items(of list: MissingList) -> [[String]] {
-        list.groups.filter { $0.kind == .playlist }.flatMap { group in
-            group.missing.sorted { $0.position < $1.position }.map { entry in
-                [group.name, entry.title, entry.artist, entry.album ?? "", String(Int((entry.duration ?? 0).rounded()))]
+        func songs(_ kind: MissingGroup.Kind, name: (MissingGroup) -> String) -> [[String]] {
+            list.groups.filter { $0.kind == kind }.flatMap { group in
+                group.missing.sorted { $0.position < $1.position }.map { entry in
+                    [name(group), entry.title, entry.artist, entry.album ?? "", String(Int((entry.duration ?? 0).rounded()))]
+                }
             }
         }
+        // A playlist without a name goes by the one its import gives it, so it never reads as liked songs.
+        let inPlaylists = songs(.playlist) { ImportNaming.key($0.name).isEmpty ? ImportNaming.name(for: "", source: $0.source, taken: []) : $0.name }
+        let liked = songs(.savedSongs) { _ in likedMark }
+        return inPlaylists + liked.prefix(max(0, mostSongs - inPlaylists.count))
     }
 
     /// The items as JSON arrays, each at most `limit` bytes (one item alone may pass it); one empty array
@@ -92,7 +120,10 @@ public enum MissingShare {
         }
         for item in items(of: list) {
             guard let data = try? encoder.encode(item), let json = String(data: data, encoding: .utf8) else { continue }
-            if !current.isEmpty, size + json.utf8.count + 1 > limit { close() }
+            if !current.isEmpty, size + json.utf8.count + 1 > limit {
+                if item[0] == likedMark, parts.count + 1 >= mostParts { break }
+                close()
+            }
             current.append(json)
             size += json.utf8.count + 1
         }

@@ -21,8 +21,22 @@ struct SavedFormatTests {
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
+    /// The file as builds before 3d2ee14 (2026-11-15) wrote it, with no `playlistsReloading`: still read, and every
+    /// key it has is still written with the same value.
     @Test func widgetSnapshot() throws {
         let golden = #"{"nowPlaying":{"album":"First","artist":"A","cover":"cover-c1.jpg","id":"s1","isPlaying":true,"title":"One"},"playlists":[{"id":"p1","name":"Mix"}],"recentAlbums":[{"cover":"cover-c1.jpg","id":"al1","name":"First","subtitle":"A"}],"signedIn":true}"#
+        #expect(try JSONDecoder().decode(WidgetSnapshot.self, from: Data(golden.utf8)) == Self.snapshot)
+        let old = try #require(JSONSerialization.jsonObject(with: Data(golden.utf8)) as? NSDictionary)
+        let written = try #require(JSONSerialization.jsonObject(with: Data(Self.json(Self.snapshot).utf8)) as? NSDictionary)
+        for case let key as String in old.allKeys {
+            #expect(written[key] as? NSObject == old[key] as? NSObject, "\(key)")
+        }
+    }
+
+    /// The file since 3d2ee14, which added `playlistsReloading` (N126). Earlier builds read it too: their decoder
+    /// takes its four keys by name and passes over the rest.
+    @Test func widgetSnapshotWithPlaylistsReloading() throws {
+        let golden = #"{"nowPlaying":{"album":"First","artist":"A","cover":"cover-c1.jpg","id":"s1","isPlaying":true,"title":"One"},"playlists":[{"id":"p1","name":"Mix"}],"playlistsReloading":false,"recentAlbums":[{"cover":"cover-c1.jpg","id":"al1","name":"First","subtitle":"A"}],"signedIn":true}"#
         #expect(try Self.json(Self.snapshot) == golden)
         #expect(try JSONDecoder().decode(WidgetSnapshot.self, from: Data(golden.utf8)) == Self.snapshot)
     }

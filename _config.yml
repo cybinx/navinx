@@ -1,5 +1,5 @@
 title: Navinx
-description: A free iPhone music player for your own Navidrome or Subsonic server.
+description: A free iPhone and Mac music player for your own Navidrome or Subsonic server.
 theme: jekyll-theme-primer
 baseurl: /navinx
 # The app's source shares the repository with the site: Jekyll serves only the pages.
@@ -9,6 +9,7 @@ exclude:
   - THIRD-PARTY-NOTICES.md
   - Navinx
   - Navinx.xcodeproj
+  - NavinxMac
   - NavinxWidgets
   - NavinxTests
   - NavinxUITests

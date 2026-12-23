@@ -1,228 +1,9 @@
+import AppCore
 import DeviceIdentity
 import ImageIO
 import SubsonicKit
 import SwiftUI
 import UIKit
-
-/// The image cache: a large on-disk `URLCache` under a small in-memory cache of decoded images,
-/// so grids scroll without decoding full-size covers (Flutter: `CachedNetworkImage`). A server's
-/// cover is kept under its address without the login (`cacheKey`), and only once it decodes.
-nonisolated final class ArtworkCache: @unchecked Sendable {
-    static let shared = ArtworkCache()
-
-    private let memory = NSCache<NSString, UIImage>()
-    private let urlCache: URLCache
-    private let sessions: RenewableSession
-    /// For the signed-in profile's main address when it holds a device certificate there: TLS 1.3 at least
-    /// (D288). `sessions` (TLS 1.2 at least) takes every other address, other hosts' pictures included.
-    private let deviceSessions: RenewableSession
-    private let lock = NSLock()
-    /// Each server's cover address without the login, by profile, so offline the keys can be formed.
-    private var addresses: [String: String]
-    /// The server and login `remember` saw last, so the same again returns at once.
-    private var remembered: String?
-    private static let addressesKey = "artwork_cover_addresses"
-
-    private init() {
-        memory.totalCostLimit = 256 * 1024 * 1024
-        let directory = URL.cachesDirectory.appending(path: "Artwork", directoryHint: .isDirectory)
-        urlCache = URLCache(memoryCapacity: 16 * 1024 * 1024, diskCapacity: 1024 * 1024 * 1024, directory: directory)
-        // A server that asks for the device's certificate gets it (C45), and a new session whenever that
-        // certificate changes, so no connection opened before goes on with the old one (or none).
-        sessions = RenewableSession { Self.makeSession(floor: .TLSv12) }
-        deviceSessions = RenewableSession { Self.makeSession(floor: DeviceCertificates.shared.tlsFloor()) }
-        addresses = UserDefaults.standard.dictionary(forKey: Self.addressesKey) as? [String: String] ?? [:]
-    }
-
-    private static func makeSession(floor: tls_protocol_version_t) -> URLSession {
-        let configuration = URLSessionConfiguration.default
-        // Kept by hand (`image`): only what decodes, and under a key without the login.
-        configuration.urlCache = nil
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        // Pictures can come from other hosts than the server: none of them keeps a cookie here.
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.tlsMinimumSupportedProtocolVersion = floor
-        return URLSession(configuration: configuration, delegate: DeviceChallengeAnswer.shared, delegateQueue: nil)
-    }
-
-    func cached(url: URL, maxPixel: Int) -> UIImage? {
-        memory.object(forKey: Self.key(url, maxPixel))
-    }
-
-    /// A downloaded cover (a file URL) or the server's. `cacheOnly` (offline): only what the cache has,
-    /// with no request.
-    @concurrent
-    func image(url: URL, maxPixel: Int, cacheOnly: Bool = false) async -> UIImage? {
-        if let hit = cached(url: url, maxPixel: maxPixel) { return hit }
-        let image: UIImage
-        if url.isFileURL {
-            guard let file = try? Data(contentsOf: url), let decoded = Self.decode(file, maxPixel: maxPixel) else { return nil }
-            image = decoded
-        } else {
-            let key = Self.cacheKey(url)
-            let request = URLRequest(url: key)
-            if let kept = urlCache.cachedResponse(for: request), let decoded = Self.decode(kept.data, maxPixel: maxPixel) {
-                image = decoded
-            } else {
-                guard !cacheOnly, let (body, http) = await download(url),
-                      let decoded = Self.decode(body, maxPixel: maxPixel) else { return nil }
-                // Kept only as a picture: a server answers an error, and a portal its page, with HTTP 200 too.
-                let type = http.value(forHTTPHeaderField: "Content-Type") ?? "image/jpeg"
-                if let keptResponse = HTTPURLResponse(url: key, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type]) {
-                    urlCache.storeCachedResponse(CachedURLResponse(response: keptResponse, data: body), for: request)
-                }
-                image = decoded
-            }
-        }
-        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-        memory.setObject(image, forKey: Self.key(url, maxPixel), cost: cost)
-        return image
-    }
-
-    /// The longest picture read: far more than any cover. An address (the tab's pictures are the
-    /// server's add-on's to name) can't make the phone take in an endless body.
-    static let maxPictureBytes = 25 * 1024 * 1024
-
-    /// A picture's body with an HTTP 200, read up to `maxPictureBytes`: a longer one, stated or as it
-    /// comes, is a failed load.
-    private func download(_ url: URL) async -> (Data, HTTPURLResponse)? {
-        let certificates = DeviceCertificates.shared
-        let session = certificates.isDeviceServer(url) ? deviceSessions.session : sessions.session
-        var request = URLRequest(url: url)
-        if certificates.prepare(&request) { // HTTP/3 first at a device-certificate server (C110)
-            await certificates.knock(before: url, on: session) // the session's first HTTP/3 connection (C111)
-        }
-        guard let (bytes, response) = try? await session.bytes(for: request) else { return nil }
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              http.expectedContentLength <= Int64(Self.maxPictureBytes) else {
-            bytes.task.cancel()
-            return nil
-        }
-        var body: [UInt8] = []
-        if http.expectedContentLength > 0 { body.reserveCapacity(Int(http.expectedContentLength)) }
-        do {
-            for try await byte in bytes {
-                guard body.count < Self.maxPictureBytes else {
-                    bytes.task.cancel()
-                    return nil
-                }
-                body.append(byte)
-            }
-        } catch {
-            return nil
-        }
-        return (Data(body), http)
-    }
-
-    /// A small JPEG of a cover already on the phone (a downloaded file or the cache), with no request
-    /// and nothing kept in memory: Spotlight's thumbnails (C39), which must hold no address.
-    func thumbnailData(url: URL, maxPixel: Int) -> Data? {
-        let data: Data?
-        if url.isFileURL {
-            data = try? Data(contentsOf: url)
-        } else {
-            data = urlCache.cachedResponse(for: URLRequest(url: Self.cacheKey(url)))?.data
-        }
-        guard let data, let image = Self.decode(data, maxPixel: maxPixel) else { return nil }
-        return image.jpegData(compressionQuality: 0.7)
-    }
-
-    /// Bytes on disk (Settings → Storage).
-    var diskUsage: Int64 { Int64(urlCache.currentDiskUsage) }
-
-    /// Empties both caches (on logout, as Flutter does, and from Settings → Storage).
-    func clear() {
-        memory.removeAllObjects()
-        urlCache.removeAllCachedResponses()
-        lock.withLock {
-            addresses = [:]
-            remembered = nil
-        }
-        UserDefaults.standard.removeObject(forKey: Self.addressesKey)
-    }
-
-    // MARK: Keys
-
-    /// What a Subsonic address carries for the login (and the client), left out of the cache's key.
-    private static let loginItems: Set<String> = ["t", "s", "p", "v", "c", "f", "apiKey"]
-
-    /// The cache's key for a cover: a server's address without the login's items, so nothing secret
-    /// is kept with it, a changed password keeps the covers, and offline (no client) the same key is
-    /// formed from the address `remember` kept. Any other address is its own key.
-    static func cacheKey(_ url: URL) -> URL {
-        guard !url.isFileURL, var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.path.hasSuffix("/rest/getCoverArt"), let items = components.queryItems else { return url }
-        components.queryItems = items.filter { !loginItems.contains($0.name) }
-        return components.url ?? url
-    }
-
-    /// Online: keeps where this server's covers are (no login in it), for `offlineURL`.
-    func remember(_ client: SubsonicClient, profileID: String) {
-        let identity = "\(profileID)|\(client.baseURL.absoluteString)|\(client.config.username)"
-        if lock.withLock({ remembered == identity }) { return }
-        guard let sample = client.coverArtURL("_", size: 1),
-              var components = URLComponents(url: Self.cacheKey(sample), resolvingAgainstBaseURL: false) else { return }
-        components.queryItems = components.queryItems?.filter { $0.name != "id" && $0.name != "size" }
-        guard let address = components.url?.absoluteString else { return }
-        let changed: [String: String]? = lock.withLock {
-            remembered = identity
-            guard addresses[profileID] != address else { return nil }
-            addresses[profileID] = address
-            return addresses
-        }
-        if let changed { UserDefaults.standard.set(changed, forKey: Self.addressesKey) }
-    }
-
-    /// Offline (no client): a cover's key as `cacheKey` makes it online, from the address `remember`
-    /// kept for this server. For `image(url:maxPixel:cacheOnly: true)`, never for a request.
-    func offlineURL(_ coverArt: String?, size: Int, profileID: String?) -> URL? {
-        guard let coverArt, !coverArt.isEmpty, let profileID else { return nil }
-        if coverArt.hasPrefix("http://") || coverArt.hasPrefix("https://") { return URL(string: coverArt) }
-        guard let address = lock.withLock({ addresses[profileID] }), var components = URLComponents(string: address) else { return nil }
-        var items = components.queryItems ?? []
-        items.append(URLQueryItem(name: "id", value: coverArt))
-        if size > 0 { items.append(URLQueryItem(name: "size", value: String(size))) }
-        components.queryItems = items
-        return components.url
-    }
-
-    /// Whether the file is a picture ImageIO can read (from its header): a server's error, or a
-    /// portal's page, that came with HTTP 200 isn't.
-    static func isImage(at file: URL) -> Bool {
-        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetType(source) != nil,
-              CGImageSourceGetCount(source) > 0,
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return false }
-        return (properties[kCGImagePropertyPixelWidth] as? Int ?? 0) > 0
-    }
-
-    /// Decodes at no more than `maxPixel` on the long side.
-    static func decode(_ data: Data, maxPixel: Int) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: image)
-    }
-
-    /// Flutter `AlbumArtwork`'s "normal" resolution: what to ask the server for (at least 600 px,
-    /// at most 1000) and what to decode (device pixels, 64–200, for thumbnails of 80 pt or less).
-    static func pixels(size: CGFloat, scale: CGFloat) -> (request: Int, decode: Int) {
-        // A size can come from the server (a row's): one that's huge or not a number is kept in range.
-        let device = size * scale
-        let base = device.isFinite ? Int(min(max(device, 0), 10_000)) : 0
-        let request = base > 600 ? min(base, 1000) : 600
-        return (request, size <= 80 ? min(max(base, 64), 200) : request)
-    }
-
-    private static func key(_ url: URL, _ maxPixel: Int) -> NSString {
-        "\(maxPixel)|\(cacheKey(url).absoluteString)" as NSString
-    }
-}
 
 /// Flutter `AlbumArtwork`: a cover by Subsonic ID or full URL, with its gradient and note
 /// placeholder while loading or on failure, and the default soft shadow above 60 pt. A downloaded
@@ -239,6 +20,12 @@ struct AlbumArtwork: View {
     @Environment(AccountModel.self) private var account
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var colorScheme
+    /// `arrivals`: the same cover again, once it came after the server's stand-in (N110).
+    private struct Load: Hashable {
+        var url: URL?
+        var arrivals: Int
+    }
+
     /// With the URL it's for: a view whose cover changes in place shows nothing of the last one.
     @State private var loaded: (url: URL, image: UIImage)?
 
@@ -266,8 +53,8 @@ struct AlbumArtwork: View {
                 radius: prominentShadow ? 8 : size / 20,
                 y: prominentShadow ? 8 : size / 30
             )
-            .task(id: url) {
-                loaded = nil
+            .task(id: Load(url: url, arrivals: CoverArrivals.shared.count(coverArt))) {
+                if loaded?.url != url { loaded = nil }
                 guard let url else { return }
                 if let client, let profileID = account.active?.id.uuidString {
                     ArtworkCache.shared.remember(client, profileID: profileID)

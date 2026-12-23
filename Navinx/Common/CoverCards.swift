@@ -27,9 +27,24 @@ struct HorizontalSection<Content: View>: View {
                 LazyHStack(alignment: .top, spacing: 16, content: content)
                     .padding(.horizontal, horizontalPadding)
             }
-            .frame(height: posterSide + 84)
             .scrollClipDisabled()
+            .scrollsToPageEdges()
+            .frame(height: posterSide + 84)
         }
+    }
+}
+
+extension View {
+    /// A sideways row's scrolling ends at the page's edges, so its last card always scrolls fully into view: on the
+    /// Duo's cover display the row runs on under the side strip, and the strip's width is room of the row's own at
+    /// that end (`ScrollsToPageEdges`, N102). `margin` is room at both ends besides. Nothing else changes on a phone or
+    /// a Mac.
+    func scrollsToPageEdges(margin: CGFloat = 0) -> some View {
+        #if os(iOS)
+        modifier(ScrollsToPageEdges(margin: margin))
+        #else
+        contentMargins(.horizontal, margin, for: .scrollContent)
+        #endif
     }
 }
 
@@ -43,6 +58,8 @@ struct CoverCard<Artwork: View>: View {
     let size: CGFloat
     let onTap: () -> Void
     var onPlay: (() -> Void)?
+    /// The downloaded mark after the title (the artist page's releases, N101, as `AlbumPoster` has it).
+    var isDownloaded = false
     @ViewBuilder let artwork: () -> Artwork
 
     var body: some View {
@@ -52,10 +69,18 @@ struct CoverCard<Artwork: View>: View {
                     .overlay(alignment: .bottomTrailing) {
                         if let onPlay { ArtPlayDisc(action: onPlay) }
                     }
-                Text(title)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                    .padding(.top, 12)
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    if isDownloaded {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.gray)
+                            .accessibilityLabel("Downloaded")
+                    }
+                }
+                .padding(.top, 12)
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 13))
@@ -81,9 +106,10 @@ extension CoverCard where Artwork == AlbumArtwork {
         size: CGFloat,
         isRound: Bool = false,
         onTap: @escaping () -> Void,
-        onPlay: (() -> Void)? = nil
+        onPlay: (() -> Void)? = nil,
+        isDownloaded: Bool = false
     ) {
-        self.init(title: title, subtitle: subtitle, size: size, onTap: onTap, onPlay: onPlay) {
+        self.init(title: title, subtitle: subtitle, size: size, onTap: onTap, onPlay: onPlay, isDownloaded: isDownloaded) {
             AlbumArtwork(coverArt: coverArt, size: size - 2 * Self.inset, cornerRadius: isRound ? (size - 2 * Self.inset) / 2 : 4)
         }
     }

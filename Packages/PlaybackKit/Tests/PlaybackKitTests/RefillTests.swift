@@ -298,6 +298,21 @@ import SubsonicKit
         #expect(rig.engine.nextSongID == nil)
     }
 
+    /// The Mac's Clear (M5): the user's songs after the current one go, Auto DJ's stay.
+    @Test func clearingPlayingNextKeepsTheAutoplaySongs() async throws {
+        let rig = try rig(.fromSimilar, refillCount: 2)
+        rig.server.stubSongs("getSimilarSongs2", key: "similarSongs2", ids: ["x", "y"])
+        rig.player.playInOrder(songs("a"))
+        #expect(await eventually { rig.player.queue.count == 3 })
+        rig.player.queueUp(song("mine"))
+        rig.player.clearUpcoming()
+        // (Auto DJ mixes the songs it adds: their order is its own.)
+        #expect(rig.player.queue.first?.id == "a" && Set(rig.player.queue.dropFirst().map(\.id)) == ["x", "y"])
+        #expect(rig.player.playQueue.autoplayStart == 1)
+        #expect(rig.player.currentSong?.id == "a" && rig.player.isPlaying)
+        #expect(rig.engine.nextSongID == rig.player.queue[1].id)
+    }
+
     @Test func theButtonBringsBackTheLastMode() throws {
         let rig = try Rig()
         rig.player.toggleRefill()

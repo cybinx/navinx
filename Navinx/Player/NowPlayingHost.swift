@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -141,7 +142,7 @@ struct NowPlayingHost: View {
     /// while it slides); nil over the whole window. C103: a pull or a swipe that starts left of it is the app's. The
     /// pans sit on a view that sees the whole window's touches, and filmed once, a drag down on the app's half (its
     /// page scrolled, the finger going back up the page) pulled the player down and closed it while the page stood
-    /// still; the owner's "the left side stops scrolling" (C92) reads the same.
+    /// still; the left side that stopped scrolling (C92) reads the same.
     private var leadingEdge: () -> CGFloat? {
         guard isBeside, window.width > 1 else { return { nil } }
         let area = window

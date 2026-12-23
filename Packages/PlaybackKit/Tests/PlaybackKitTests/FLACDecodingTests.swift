@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreMedia
 import CryptoKit
 import Foundation
 import Testing
@@ -9,7 +11,7 @@ import Testing
     /// Every sample of `url` through the own decoder.
     private func decode(_ url: URL) async throws -> (info: FLACStreamInfo, samples: [Float]) {
         let song = FLACSong(bytes: SongBytes(url: url))
-        let info = try await song.open()
+        let info = try await song.streamInfo()
         let reader = FLACReader(song: song, info: info)
         try await reader.seek(to: 0)
         var samples: [Float] = []
@@ -22,7 +24,11 @@ import Testing
         return (info, samples)
     }
 
-    @Test(arguments: [(1, 16, 44100.0), (2, 16, 44100.0), (2, 24, 96000.0), (1, 24, 48000.0)])
+    @Test(arguments: [
+        (1, 16, 44100.0), (2, 16, 44100.0), (2, 24, 96000.0), (1, 24, 48000.0),
+        // N91: more than two channels.
+        (3, 16, 44100.0), (6, 24, 48000.0), (8, 16, 44100.0),
+    ])
     func itDecodesBitForBitAsTheSystemDoes(channels: Int, bits: Int, sampleRate: Double) async throws {
         let url = try TestAudio.tone(seconds: 3, sampleRate: sampleRate, channels: channels, bits: bits)
         let reference = try TestAudio.reference(url)
@@ -59,7 +65,7 @@ import Testing
         let url = try TestAudio.tone(seconds: 40, channels: 2)
         let reference = try TestAudio.reference(url)
         let song = FLACSong(bytes: SongBytes(url: url))
-        let info = try await song.open()
+        let info = try await song.streamInfo()
         let reader = FLACReader(song: song, info: info)
         for target in [Int64(44100 * 33 + 17), 5, Int64(44100 * 12), info.totalSamples - 3, 0] {
             try await reader.seek(to: target)
@@ -83,7 +89,7 @@ import Testing
         try data.write(to: damaged)
 
         let song = FLACSong(bytes: SongBytes(url: damaged))
-        let info = try await song.open()
+        let info = try await song.streamInfo()
         let reader = FLACReader(song: song, info: info)
         // Into the hole: it lands on the exact sample all the same (silence there).
         let inside = info.totalSamples * 7 / 10
@@ -111,7 +117,7 @@ import Testing
         let damaged = try TestAudio.directory().appending(path: "\(UUID().uuidString).flac")
         try data.write(to: damaged)
         let song = FLACSong(bytes: SongBytes(url: damaged))
-        let info = try await song.open()
+        let info = try await song.streamInfo()
         let reader = FLACReader(song: song, info: info)
         try await reader.seek(to: 0)
         var frames: Int64 = 0
@@ -125,13 +131,123 @@ import Testing
         let url = try TestAudio.tone(seconds: 1, flac: false)
         let song = FLACSong(bytes: SongBytes(url: url))
         do {
-            _ = try await song.open()
+            _ = try await song.streamInfo()
             Issue.record("a CAF file opened as FLAC")
         } catch {
             #expect(PlayTrouble(error).isUnplayable)
         }
-        #expect(!OwnEngineChoice.isFLACFile(url))
-        #expect(OwnEngineChoice.isFLACFile(try TestAudio.tone(seconds: 0.2)))
+    }
+
+    /// N91: a song of more than two channels goes out in the layout the system's own reading gives it, and the
+    /// renderer's buffers take that layout.
+    @Test(arguments: [3, 4, 5, 6, 7, 8])
+    func aSurroundSongKeepsTheSystemsLayout(channels: Int) async throws {
+        let url = try TestAudio.tone(seconds: 0.5, sampleRate: 48000, channels: channels)
+        let system = try AVAudioFile(forReading: url).processingFormat.channelLayout?.layoutTag
+        let song = FLACSong(bytes: SongBytes(url: url))
+        let format = try await song.open()
+        #expect(format.channels == channels)
+        #expect(format.channelLayout == system)
+        let reader = try await song.makeReader()
+        try await reader.seek(to: 0)
+        let piece = try #require(try await reader.read())
+        var maker = SampleBufferMaker()
+        let made = maker.make(piece, format: format, at: .zero)
+        let buffer = try #require(made)
+        let described = CMAudioFormatDescriptionGetChannelLayout(try #require(buffer.formatDescription), sizeOut: nil)
+        #expect(described?.pointee.mChannelLayoutTag == format.channelLayout)
+    }
+
+    /// N91: a 32-bit FLAC (the system's encoder writes 24 at most, so the file is made here): two channels as
+    /// they are, then left and side, whose side channel needs 33 bits.
+    @Test func aThirtyTwoBitSongDecodesExactly() async throws {
+        let frames = 1024
+        let left = (0..<frames).map { Int32(clamping: 2_000_000_000 - Int64($0) * 1_000_003) }
+        let right = (0..<frames).map { Int32(clamping: -2_000_000_000 + Int64($0) * 999_983) }
+        let url = try TestAudio.directory().appending(path: "\(UUID().uuidString).flac")
+        try ThirtyTwoBitFLAC.make(left: left, right: right).write(to: url)
+        let decoded = try await decode(url)
+        #expect(decoded.info.bitsPerSample == 32)
+        #expect(decoded.info.channels == 2)
+        let scale = 1 / Float(1 << 31)
+        var expected: [Float] = []
+        for _ in 0..<2 {
+            for index in 0..<frames { expected += [Float(left[index]) * scale, Float(right[index]) * scale] }
+        }
+        #expect(decoded.samples.count == expected.count)
+        #expect(decoded.samples == expected)
+    }
+}
+
+/// A 32-bit stereo FLAC of two frames, made bit by bit (N91): the first frame's channels stored as they are, the
+/// second's as left and side (side = left - right, 33 bits). Verbatim subframes; STREAMINFO without an MD5.
+private enum ThirtyTwoBitFLAC {
+    struct Bits {
+        var bytes: [UInt8] = []
+        private var current: UInt8 = 0
+        private var used = 0
+
+        mutating func put(_ value: UInt64, _ count: Int) {
+            for shift in stride(from: count - 1, through: 0, by: -1) {
+                current = (current << 1) | UInt8((value >> UInt64(shift)) & 1)
+                used += 1
+                if used == 8 {
+                    bytes.append(current)
+                    current = 0
+                    used = 0
+                }
+            }
+        }
+
+        mutating func align() {
+            if used > 0 { put(0, 8 - used) }
+        }
+    }
+
+    static func make(left: [Int32], right: [Int32]) -> Data {
+        let frames = left.count
+        var file = Bits()
+        file.bytes = Array("fLaC".utf8)
+        file.put(0x80, 8)                       // the last metadata block, STREAMINFO
+        file.put(34, 24)
+        file.put(UInt64(frames), 16)            // min and max block
+        file.put(UInt64(frames), 16)
+        file.put(0, 24)                         // min and max frame size: unknown
+        file.put(0, 24)
+        file.put(48000, 20)
+        file.put(1, 3)                          // 2 channels
+        file.put(31, 5)                         // 32 bits
+        file.put(UInt64(frames * 2), 36)
+        file.put(0, 64)                         // no MD5
+        file.put(0, 64)
+        var bytes = file.bytes
+        for (number, assignment) in [(0, 1), (1, 8)] {
+            var frame = Bits()
+            frame.put(0xFFF8, 16)               // sync, fixed block size
+            frame.put(10, 4)                    // 1024 samples
+            frame.put(10, 4)                    // 48 kHz
+            frame.put(UInt64(assignment), 4)
+            frame.put(7, 3)                     // 32 bits
+            frame.put(0, 1)
+            frame.put(UInt64(number), 8)        // the frame's number
+            let header = frame.bytes
+            frame.put(UInt64(header.withUnsafeBufferPointer { FrameChecks.crc8($0.baseAddress!, $0.count) }), 8)
+            for channel in 0..<2 {
+                frame.put(0b0000_0010, 8)       // verbatim, no wasted bits
+                let isSide = assignment == 8 && channel == 1
+                let width = isSide ? 33 : 32
+                for index in 0..<frames {
+                    let value: Int64 = channel == 0 ? Int64(left[index])
+                        : isSide ? Int64(left[index]) - Int64(right[index]) : Int64(right[index])
+                    frame.put(UInt64(bitPattern: value) & ((1 << UInt64(width)) - 1), width)
+                }
+            }
+            frame.align()
+            let body = frame.bytes
+            frame.put(UInt64(body.withUnsafeBufferPointer { FrameChecks.crc16($0.baseAddress!, $0.count) }), 16)
+            bytes += frame.bytes
+        }
+        return Data(bytes)
     }
 }
 
@@ -260,7 +376,7 @@ import Testing
         connections.chunk = 8 * 1024
         connections.chunkDelay = 0.02
         let song = FLACSong(bytes: makeBytes(connections))
-        let info = try await song.open()
+        let info = try await song.streamInfo()
         let reader = FLACReader(song: song, info: info)
         let target = Int64(44100 * 25)
         try await reader.seek(to: target)

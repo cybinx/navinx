@@ -1,4 +1,5 @@
 import AVKit
+import AppCore
 import MediaPlayer
 import PlaybackKit
 import SubsonicKit
@@ -501,12 +502,6 @@ struct SidewaysFling: UIGestureRecognizerRepresentable {
             onEnd(recognizer.velocity(in: recognizer.view).x)
         }
     }
-}
-
-/// Flutter `PlayerUiSettingsService`'s switches that Navinx keeps (C22).
-nonisolated enum PlayerDisplayOptions {
-    /// "Show Star Ratings", off by default (Flutter's key).
-    static let showsRatingStars = "player_show_star_ratings"
 }
 
 /// Flutter `_buildStarRatingRow` (C22, D91): five plain stars for the current song, filled in

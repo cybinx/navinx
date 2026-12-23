@@ -7,13 +7,15 @@ import SubsonicKit
 @MainActor
 final class FakeEngine: AudioEngine {
     var onEvent: (@MainActor (AudioEngineEvent) -> Void)?
+    /// What the player gives in place of a song that can't play (N97): tests ask it as the engine would.
+    var standIn: (@MainActor (SongSource, _ isCurrent: Bool) -> SongSource?)?
     var hasItem = false
     var volume: Float = 1
 
     private(set) var loaded: [URL] = []
     private(set) var loadStarts: [TimeInterval] = []
     private(set) var next: URL?
-    /// What each `load` and the song lined up next were given, timing included (N85).
+    /// What each `load` and the song lined up next were given.
     private(set) var loadedSources: [SongSource] = []
     private(set) var nextSource: SongSource?
     private(set) var nextChanges = 0
@@ -29,6 +31,19 @@ final class FakeEngine: AudioEngine {
     /// The fade each `play` and `pause` asked for, in order.
     private(set) var playFades: [TimeInterval] = []
     private(set) var pauseFades: [TimeInterval] = []
+    /// What each `setSongGains` was told (N95).
+    private(set) var songGains: [(current: Float, next: Float?)] = []
+
+    func setSongGains(current: Float, next: Float?) {
+        songGains.append((current, next))
+    }
+
+    /// What each `outputDisturbed` was told (N103).
+    private(set) var disturbances: [String] = []
+
+    func outputDisturbed(_ why: String) {
+        disturbances.append(why)
+    }
 
     func load(_ source: SongSource, start: TimeInterval, next: SongSource?) {
         loaded.append(source.url)
@@ -104,7 +119,7 @@ final class FakeEngine: AudioEngine {
     var nextSongID: String? { next?.songID }
 }
 
-/// The engine tests hand plain addresses: a song with precise timing, as every song had before N85.
+/// The engine tests hand plain addresses: songs nothing is known of.
 extension AudioEngine {
     func load(_ url: URL, start: TimeInterval, next: URL?) {
         load(SongSource(url: url), start: start, next: next.map { SongSource(url: $0) })

@@ -20,11 +20,11 @@ Since version 1.1.2, Navinx shows a light for each of these under **Settings ›
 
 ### Device approval
 
-**What it does:** only the iPhones you approved can connect at all. A new iPhone asks for an invite's code, shows four words to read to you, and once you approve it, presents its own certificate on every connection.
+**What it does:** only the iPhones and Macs you approved can connect at all. A new one asks for an invite's code, shows four words to read to you, and once you approve it, presents its own certificate on every connection.
 
 **What your server needs:** a reverse proxy that asks for a client certificate in the TLS handshake, and an add-on that answers `/eq/enroll/…` and hands out the certificates. The calls are on [Device approval]({{ '/devices/' | relative_url }}).
 
-**The light** is green when this iPhone holds a certificate for the server, or when the server's `hello` says it approves devices.
+**The light** is green when this device holds a certificate for the server, or when the server's `hello` says it approves devices.
 
 ### Knock and HTTP/3
 
@@ -52,7 +52,7 @@ Since version 1.1.2, Navinx shows a light for each of these under **Settings ›
 
 ### Session sign-in
 
-**What it does:** instead of sending the account's login with every call, Navinx signs in to the add-on once and signs each request after that with the session's secret, so the login crosses the network once. Navinx can prove the sign-in comes from the app with Apple's App Attest, when the add-on asks.
+**What it does:** instead of sending the account's login with every call, Navinx signs in to the add-on once and signs each request after that with the session's secret, so the login crosses the network once. On iPhone, Navinx can prove the sign-in comes from the app with Apple's App Attest, when the add-on asks; a Mac has no App Attest, so don't require it if people use Navinx on one.
 
 **What your server needs:** an add-on answering `POST /eq/hello` and `POST /eq/session`. This handshake is optional and isn't described here; an add-on without it gets the login on each call, as [Server add-ons]({{ '/addons/' | relative_url }}) says.
 
@@ -60,7 +60,7 @@ Since version 1.1.2, Navinx shows a light for each of these under **Settings ›
 
 ## What's possible at which version
 
-Each row is the first version of Navinx that does it. An iPhone on an older version simply goes without, and a server without the add-on sees no difference.
+Each row is the first version of Navinx that does it. A device on an older version simply goes without, and a server without the add-on sees no difference. The Mac app's first version is 1.1.2, with everything in the rows up to it but App Attest.
 
 | What | From version |
 |---|---|
@@ -76,6 +76,8 @@ Each row is the first version of Navinx that does it. An iPhone on an older vers
 | Every request to such a name over HTTP/3, the tab's sign-in, levels and background downloads included | 1.1.2 |
 | Administrators' screens in Settings › Admin for people and devices, from the add-on | 1.1.2 |
 | The Missing Music list shared with the tab, when it offers a screen for it | 1.1.2 |
+| The list's missing liked songs too | 1.1.3 |
+| Which installation the list came from (`device`: 32 hex characters, a hash), and the list sent only when it changed or a week has passed | 1.1.3 |
 | The lights under Settings › Servers | 1.1.2 |
 
 [Navinx]({{ '/' | relative_url }}) · [Server add-ons]({{ '/addons/' | relative_url }}) · [Device approval]({{ '/devices/' | relative_url }}) · [Privacy Policy]({{ '/privacy/' | relative_url }}) · [Support]({{ '/support/' | relative_url }})

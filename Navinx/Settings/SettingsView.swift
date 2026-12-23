@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 
 /// Flutter `SettingsScreen` (`lib/screens/settings/settings_screen.dart`): the title on the left, a
@@ -84,8 +85,8 @@ struct SettingsView: View {
     var body: some View {
         Group {
             if Self.usesColumn(hinge: hinge) {
-                // C104 (D280 (7), the owner: "the far right column, exactly where the player's loop and shuffle
-                // controls sit"): the column stands in the display's strip, under the clock and Settings' Back button,
+                // C104 (D280 (7): the far right column, exactly where the player\'s loop and shuffle
+                // controls sit): the column stands in the display's strip, under the clock and Settings' Back button,
                 // and the pages keep the whole width left of it. (C93 to C102 stood it inside the pages' own width,
                 // 128 to 168 pt of it, beside an empty strip.) Beside the open player Settings has no strip: the column
                 // stands at its trailing edge, and goes with that edge into the strip as split view closes.

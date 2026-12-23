@@ -1,8 +1,8 @@
 import Foundation
 
-// N84 (D332): Check Again by itself, and the liked songs' remembered ones on the Liked Songs page (D333).
+// N84 (D352): Check Again by itself, and the liked songs' remembered ones on the Liked Songs page (D353).
 
-/// Check Again by itself (D332): at launch and sign-in once the library is there, and when the server's
+/// Check Again by itself (D352): at launch and sign-in once the library is there, and when the server's
 /// library changes. It writes only what the user's own Check Again would write without a question: the
 /// sure arrivals (songs into their made playlists at their places, a waiting part once complete, liked
 /// songs, albums and artists). A close match (another version, a similar title) is never taken: it stays
@@ -154,7 +154,7 @@ public enum MissingAutoCheck {
     }
 }
 
-/// The liked songs' remembered ones on the Liked Songs page (D333): greyed rows in a group of their own
+/// The liked songs' remembered ones on the Liked Songs page (D353): greyed rows in a group of their own
 /// after the liked songs (liked songs have no order of the source's to stand in). From the list's liked
 /// songs groups that don't wait (a waiting part has none of its songs liked yet, as a waiting playlist
 /// isn't made, D265); one row per song however many imports remember it.

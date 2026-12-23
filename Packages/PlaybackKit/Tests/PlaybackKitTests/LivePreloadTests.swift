@@ -38,13 +38,41 @@ struct LivePreloadTests {
         return out
     }
 
-    private func timeToSound(_ url: URL) async -> (seconds: Double?, fromHead: Int64) {
+    /// N96: songs of `suffix` with a listed bit rate (a fragmented M4A has none), one per album, from random albums,
+    /// then every album, page by page (M4As are few).
+    private func songs(_ client: SubsonicClient, suffix: String, count: Int) async throws -> [Song] {
+        var out: [Song] = []
+        var albums = try await client.albumList(.random, size: 100)
+        for offset in stride(from: 0, to: 5000, by: 500) {
+            let page = try await client.albumList(.alphabeticalByName, size: 500, offset: offset)
+            albums += page
+            if page.count < 500 { break }
+        }
+        var seen: Set<String> = []
+        for album in albums where seen.insert(album.id).inserted {
+            let songs = try await client.albumSongs(albumID: album.id)
+            if let song = songs.first(where: {
+                $0.suffix?.lowercased() == suffix && ($0.duration ?? 0) > 30 && ($0.bitRate ?? 0) > 0 && ($0.size ?? 0) > 2_000_000
+            }) {
+                out.append(song)
+                if out.count == count { break }
+            }
+        }
+        return out
+    }
+
+    private func timeToSound(_ url: URL, song: Song? = nil) async -> (seconds: Double?, fromHead: Int64) {
         let engine = SampleEngine()
         engine.volume = 0
         var failure: String?
         engine.onEvent = { if case .failed(let message, _) = $0 { failure = message } }
+        engine.standIn = { _, _ in
+            failure = "given back"
+            return nil
+        }
         let start = ContinuousClock.now
-        engine.load(SongSource(url: url, timing: .progressiveFromStart), start: 0, next: nil)
+        let source = song.map { SongSource(url: url, kind: .untouched(suffix: $0.suffix, contentType: $0.contentType)) }
+        engine.load(source ?? SongSource(url: url), start: 0, next: nil)
         engine.play(fadeIn: 0)
         var seconds: Double?
         while failure == nil, (ContinuousClock.now - start) < .seconds(30) {
@@ -77,13 +105,13 @@ struct LivePreloadTests {
             let isPreloaded = index.isMultiple(of: 2) == false
             var headBytes: Int64 = 0
             var fetchSeconds = 0.0
-            if isPreloaded, let bytes = HeadSize.bytes(for: song, seconds: 5) {
+            if isPreloaded, let plan = HeadSize.plan(for: song, seconds: 5) {
                 let began = ContinuousClock.now
-                let head = try await fetcher.fetch(url, bytes: bytes, unmeteredOnly: true)
+                let head = try await fetcher.fetch(url, plan: plan, unmeteredOnly: true)
                 let took = ContinuousClock.now - began
                 fetchSeconds = Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
                 heads.keep(head, for: url)
-                headBytes = Int64(head.bytes.count)
+                headBytes = head.length
                 #expect(head.total == Int64(song.size ?? 0))
                 // As a page's preload would be: some time before the tap.
                 try await Task.sleep(for: .seconds(2))
@@ -101,6 +129,55 @@ struct LivePreloadTests {
         }
         if let out = ProcessInfo.processInfo.environment["PLAYBACKKIT_LIVE_OUT"] {
             try lines.joined(separator: "\n").appending("\n").write(toFile: out, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /// N96: the same for MP3s and M4As: cold, then started from a head (its parts as the preloader fetches them).
+    @Test(arguments: ["mp3", "m4a"])
+    func aPreloadedMP3OrM4AStartsSooner(suffix: String) async throws {
+        let client = try client()
+        let songs = try await songs(client, suffix: suffix, count: 6)
+        try #require(songs.count >= 4)
+        let heads = SongHeads.shared
+        heads.use(profile: "live-n96")
+        defer {
+            heads.wipe()
+            heads.use(profile: nil)
+        }
+        let fetcher = FeedHeadFetcher()
+        var lines: [String] = []
+        for (index, song) in songs.enumerated() {
+            let url = client.streamURL(songID: song.id, format: "raw")
+            let isPreloaded = index.isMultiple(of: 2) == false
+            var parts = "-"
+            var headBytes: Int64 = 0
+            var fetchSeconds = 0.0
+            if isPreloaded {
+                let plan = try #require(HeadSize.plan(for: song, seconds: 5))
+                let began = ContinuousClock.now
+                let head = try await fetcher.fetch(url, plan: plan, unmeteredOnly: true)
+                let took = ContinuousClock.now - began
+                fetchSeconds = Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
+                heads.keep(head, for: url)
+                #expect(heads.has(url))
+                headBytes = head.length
+                parts = head.parts.map { "\($0.offset)+\($0.bytes.count)" }.joined(separator: ",")
+                #expect(head.total == Int64(song.size ?? 0))
+                try await Task.sleep(for: .seconds(2))
+            }
+            let result = await timeToSound(client.streamURL(songID: song.id, format: "raw"), song: song)
+            if isPreloaded { #expect(result.fromHead == headBytes) }
+            lines.append(String(
+                format: "%@ %@ kbps=%d size=%d head=%@ fetch=%.2fs sound=%@",
+                suffix, isPreloaded ? "preloaded" : "cold", song.bitRate ?? 0, song.size ?? 0, parts, fetchSeconds,
+                result.seconds.map { String(format: "%.3fs", $0) } ?? "none"
+            ))
+            #expect(result.seconds != nil)
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        if let out = ProcessInfo.processInfo.environment["PLAYBACKKIT_LIVE_OUT"] {
+            let previous = (try? String(contentsOfFile: out, encoding: .utf8)) ?? ""
+            try (previous + lines.joined(separator: "\n") + "\n").write(toFile: out, atomically: true, encoding: .utf8)
         }
     }
 }

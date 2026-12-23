@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The Mac app (M3; docs/mac/plan.md, "Rules from M0"): sandboxed; the network as a client only
+	     (HTTP/3, the knock, client certificates, background sessions); files the person picks, read only
+	     (the import). No App Attest (unsupported on a Mac), no CarPlay. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.cybinx.navinx.shared</string>
+	</array>
+	<!-- The data-protection keychain needs the profile's keychain group (rule 4): the app's own, as the
+	     iPhone's default. -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)com.cybinx.navinx.app</string>
+	</array>
+</dict>
+</plist>

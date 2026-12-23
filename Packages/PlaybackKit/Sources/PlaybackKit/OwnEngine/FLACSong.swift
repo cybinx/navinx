@@ -1,16 +1,10 @@
 import Foundation
 
-/// Decoded audio: `count` frames, channels interleaved, the first being the song's frame number `frame`.
-struct PCMPiece: Sendable {
-    var frame: Int64
-    var count: Int
-    var samples: [Float]
-}
-
 /// One FLAC song for Navinx's own engine (N87): its bytes, what it says about itself, and every frame
 /// start learned so far (from its SEEKTABLE, from frames decoded, from seeks), which is what a seek
 /// searches. Shared by the runs that read it (a start, then each seek); each run has its own `FLACReader`.
-final class FLACSong: @unchecked Sendable {
+/// The own engine's `SongDecoder` for FLAC (N91).
+final class FLACSong: SongDecoder, @unchecked Sendable {
     let bytes: SongBytes
     private let lock = NSLock()
     private var anchors: [FLACAnchor] = []
@@ -27,17 +21,34 @@ final class FLACSong: @unchecked Sendable {
         self.bytes = bytes
     }
 
+    func open() async throws -> SongFormat {
+        try await streamInfo().format
+    }
+
+    func makeReader() async throws -> any SongReader {
+        FLACReader(song: self, info: try await streamInfo())
+    }
+
     /// STREAMINFO and the seek table, read once. A failure isn't kept: the next call reads again.
-    func open() async throws -> FLACStreamInfo {
+    func streamInfo() async throws -> FLACStreamInfo {
         let task = lock.withLock { () -> Task<FLACStreamInfo, any Error> in
             if let opening { return opening }
             let bytes = self.bytes
             let task = Task<FLACStreamInfo, any Error> {
-                try await FLACFormat.readInfo { offset, count in
+                var info = try await FLACFormat.readInfo { offset, count in
                     let part = try await bytes.readFully(at: offset, count: count)
                     guard part.count == count else { throw FLACTrouble.cutShort }
                     return part
                 }
+                if info.minBlock != info.maxBlock {
+                    // The first frame says how long every one is (N124), where it can be read.
+                    let first = try await bytes.readFully(at: info.audioOffset, count: 16)
+                    let found = first.withUnsafeBufferPointer { buffer in
+                        buffer.baseAddress.map { FLACFormat.parseHeader($0, buffer.count, info: info) }
+                    }
+                    if case .header(let header)? = found { info.fixedBlock = header.blockSize }
+                }
+                return info
             }
             opening = task
             return task
@@ -97,7 +108,7 @@ final class FLACSong: @unchecked Sendable {
     /// that isn't becomes the request the song then plays from. It looks at no more than `probeLimit`
     /// places, each within `searchWindow` bytes, so a damaged file can't keep it looking.
     func locate(_ target: Int64) async throws -> FLACAnchor {
-        let info = try await open()
+        let info = try await streamInfo()
         var probes = 0
         defer { lock.withLock { lastProbes = probes } }
         let found = around(target, start: info.audioOffset)
@@ -168,7 +179,7 @@ final class FLACSong: @unchecked Sendable {
 }
 
 /// Reads one `FLACSong` from a place on, frame by frame, as interleaved float samples. One run's own.
-final class FLACReader {
+final class FLACReader: SongReader {
     let song: FLACSong
     let info: FLACStreamInfo
     private let frames: FLACFrameReader
@@ -182,11 +193,16 @@ final class FLACReader {
     private var skipped = 0
     /// A good frame put back, to be read again after the silence that stands in for what's missing before it.
     private var gapEnd: Int64?
+    /// This run began at the song's first frame, and has read a frame (`ToolboxSong.noAudio`, N124).
+    private var startsAtTop = true
+    private var hasSound = false
 
     /// The longest damaged stretch read past before the song counts as over (the give-up rule).
     static let skipLimit = 16 << 20
     /// The most frames in one piece of silence.
     static let silencePiece = 4096
+
+    var format: SongFormat { info.format }
 
     init(song: FLACSong, info: FLACStreamInfo) {
         self.song = song
@@ -206,10 +222,18 @@ final class FLACReader {
         nextSample = frame
         skipped = 0
         gapEnd = nil
+        startsAtTop = frame == 0
+        hasSound = false
     }
 
     /// The next piece, or nil at the song's end (or where a damaged file gives nothing more).
     func read() async throws -> PCMPiece? {
+        let piece = try await nextPiece()
+        if piece == nil, startsAtTop, !hasSound { throw ToolboxSong.noAudio }
+        return piece
+    }
+
+    private func nextPiece() async throws -> PCMPiece? {
         let scale = 1 / Float(1 << (info.bitsPerSample - 1))
         let channels = info.channels
         while true {
@@ -278,6 +302,7 @@ final class FLACReader {
                 }
                 skipped = 0
                 wanted = 16
+                hasSound = true
                 song.note(FLACAnchor(sample: header.firstSample, offset: windowBase + Int64(cursor)))
                 if header.firstSample > nextSample {
                     // Decoded again after the silence.

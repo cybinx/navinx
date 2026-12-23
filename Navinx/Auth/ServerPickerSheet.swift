@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 
 /// Switch, add, rename and remove servers, sign out: Flutter `ServerSwitcherSheet`

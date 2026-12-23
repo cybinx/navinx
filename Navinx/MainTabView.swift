@@ -1,3 +1,4 @@
+import AppCore
 import HubKit
 import ImportKit
 import PlaybackKit
@@ -31,7 +32,7 @@ struct MainTabView: View {
     /// The server's own tab and Search's section (C27, D106): made again for every account, since this
     /// view is (`RootView` gives it the account's id), so nothing of one account reaches another.
     @State private var hub = HubModel()
-    /// Check Again by itself, for the Missing Music list (N84, D332). Not in the environment: no page reads it.
+    /// Check Again by itself, for the Missing Music list (N84, D352). Not in the environment: no page reads it.
     @State private var missingChecker = MissingAutoChecker()
     @State private var hubConnector = HubConnector()
     /// Now playing's open and close, Apple Music's way (C26, D104).
@@ -257,13 +258,15 @@ struct MainTabView: View {
         // The split's chrome (the tab bar's train, the toolbar's flight, the mini-player) follows its progress, which
         // the open's and the close's springs and the drags write (C88). Not when the player was carried across a
         // posture change: that's below.
-        .onChange(of: nowPlaying.splitProgress) { _, progress in
+        // N105: read in a modifier of its own. Read here, every frame of the split drew the whole root again (every tab, and
+        // all that is handed to the hosting controllers inside): about 40% of each frame's work.
+        .modifier(FollowsSplit(opening: nowPlaying) { progress in
             // (C90: a close of a carried player is a close like any other: without its train the mini-player
             // never came back.)
             // (C95: nor under a fold's or an unfold's slide, which moves the app's half as one piece.)
             guard splitsPlayer, nowPlaying.foldSlide == nil, !nowPlaying.isCarriedAcross || progress < 1 else { return }
             DuoSplitChrome.apply(progress: progress, halfWidth: splitHalfWidth)
-        }
+        })
         // Closed, the full screen goes with it: the next open is beside the app (C84).
         .onChange(of: nowPlaying.isPresented) { _, isPresented in
             if !isPresented { fullScreenPlayer.reset() }
@@ -471,6 +474,7 @@ struct MainTabView: View {
             hub.missingList = { [account] in
                 account.active.map { MissingMusicModel.store.load(account: $0.accountKey.mark) } ?? MissingList()
             }
+            hub.missingAccount = { [account] in account.active?.accountKey.mark }
             await hub.probe()
             await hub.checkMissing()
         }
@@ -481,14 +485,14 @@ struct MainTabView: View {
             // (C104: the accent reaches every window again, one made while the app was away too.)
             if phase == .active { appearance.applyToWindows() }
             if phase == .active { Task { await hub.probe(); await hub.checkMissing() } }
-            // N84 (D332): has the server's library changed? (At most once a minute; nothing for an empty list.)
+            // N84 (D352): has the server's library changed? (At most once a minute; nothing for an empty list.)
             if phase == .active { missingChecker.request(account: account, library: library, stampOnly: true) }
         }
         .onChange(of: network.isConnected) { _, connected in
             if connected { Task { await hub.probe(); await hub.checkMissing() } }
             if connected { missingChecker.request(account: account, library: library, stampOnly: true) }
         }
-        // Check Again by itself (N84, D332): once the saved library is there (launch, sign-in, back online)
+        // Check Again by itself (N84, D352): once the saved library is there (launch, sign-in, back online)
         // and after each finished library sync.
         .onChange(of: MissingCheckMoment(synced: library.lastSynced, account: account.active?.accountKey.mark, isOnline: account.client != nil), initial: true) {
             missingChecker.request(account: account, library: library)

@@ -30,6 +30,11 @@
 		<string>audio</string>
 	</array>
 
+	<!-- Every song plays long-form through the app's own engine (N97, D374): the system offers its AirPlay speakers
+	     for that from the start, as the session's own policy does once it's set (`SystemMediaBridge`). -->
+	<key>AVInitialRouteSharingPolicy</key>
+	<string>LongFormAudio</string>
+
 	<!-- Navinx's links (C39): only pages open (album, artist, playlist, search, favorites, downloads). -->
 	<key>CFBundleURLTypes</key>
 	<array>
@@ -43,7 +48,7 @@
 		</dict>
 	</array>
 
-	<!-- How the name is said, for Siri's phrases (the user, D146: "NAV-in-ex"). -->
+	<!-- How the name is said, for Siri's phrases (D146: "NAV-in-ex"). -->
 	<key>INAlternativeAppNames</key>
 	<array>
 		<dict>
@@ -58,6 +63,8 @@
 	     icons there, and the asset catalog writes the alternates only into `CFBundleIcons` for an
 	     iPhone-only target, so without these Settings → Display → App Icon fails on an iPad. The
 	     names must match `ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES` and `AppIconChoice`. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
 	<key>CFBundleIcons~ipad</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>

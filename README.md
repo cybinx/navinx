@@ -11,16 +11,16 @@ This repository holds the app's source and its website.
 ## What you need
 
 - A Mac with **Xcode 27.2** or later (iOS SDK 27.2, Swift 6).
-- An iPhone or a simulator on **iOS 26.1** or later. Navinx supports nothing older.
+- For the iPhone app, an iPhone or a simulator on **iOS 26.1** or later; for the Mac app, **macOS 26** or later. Navinx supports nothing older.
 - To use it, a Navidrome server, or another server that speaks the Subsonic API, and a login on it.
 
 There are no third-party packages: everything is Apple's frameworks and the local packages below.
 
 ## Building
 
-1. Open `Navinx.xcodeproj` and choose the **Navinx** scheme.
+1. Open `Navinx.xcodeproj` and choose the **Navinx** scheme (iPhone) or **Navinx Mac**.
 2. For a simulator, just Run.
-3. For your own iPhone, sign it as your own: in each target's **Signing & Capabilities**, choose your **Team** (the project names its owner's), and change the bundle IDs (`com.cybinx.navinx.app` and `….widgets`, `….tests`, `….uitests`) to your own. The app and its widgets share an **App Group**, `group.com.cybinx.navinx.shared`: make one of your own and put its name in `Config/Navinx.entitlements`, `Config/NavinxWidgets.entitlements` and `appGroup` in `Packages/SharedKit/Sources/SharedKit/WidgetSnapshot.swift`. CarPlay's entitlement (`com.apple.developer.carplay-audio` in `Config/Navinx.entitlements`) is granted by Apple per team: ask Apple for it, or remove that key to build without CarPlay.
+3. For your own iPhone, or to run the Mac app, sign it as your own: in each target's **Signing & Capabilities**, choose your **Team** (the project names its owner's), and change the bundle IDs (`com.cybinx.navinx.app` and `….widgets`, `….tests`, `….uitests`) to your own. The app and its widgets share an **App Group**, `group.com.cybinx.navinx.shared`: make one of your own and put its name in `Config/Navinx.entitlements`, `Config/NavinxWidgets.entitlements`, their two Mac counterparts (`Config/NavinxMac.entitlements`, `Config/NavinxWidgetsMac.entitlements`) and `appGroup` in `Packages/SharedKit/Sources/SharedKit/WidgetSnapshot.swift`. CarPlay's entitlement (`com.apple.developer.carplay-audio` in `Config/Navinx.entitlements`) is granted by Apple per team: ask Apple for it, or remove that key to build without CarPlay.
 
 From the command line, a build for the simulator with no signing:
 
@@ -29,18 +29,23 @@ xcodebuild build -project Navinx.xcodeproj -scheme Navinx -configuration Debug \
   -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO
 ```
 
+The Mac app compiles the same way with `-scheme "Navinx Mac" -destination 'generic/platform=macOS'`. Unsigned, it is only a check that it builds: its Keychain and App Group need a signature.
+
 ## What's where
 
-- `Navinx/`: the app (SwiftUI), by screen: `Home/`, `Library/`, `Search/`, `Player/`, `Settings/`, `Auth/` and `Accounts/` (signing in and saved servers), `Hub/` (a server's own tab), `Common/`.
-- `NavinxWidgets/`: the widgets and Control Center controls.
+- `Navinx/`: the iPhone app (SwiftUI), by screen: `Home/`, `Library/`, `Search/`, `Player/`, `Settings/`, `Auth/` and `Accounts/` (signing in and saved servers), `Hub/` (a server's own tab), `Common/`.
+- `NavinxMac/`: the Mac app's own windows, pages, menus and settings.
+- `NavinxWidgets/`: the widgets and Control Center controls, for both.
 - `Packages/`: the logic, in local Swift packages:
   - `SubsonicKit`: the Subsonic and OpenSubsonic client, its models and its login;
   - `PlaybackKit`: the player, the queue, the audio engine and the lock screen;
+  - `AppCore`: what both apps share on top of the other packages: accounts, the library, downloads, imports and the server's tab;
+  - `ImportKit`: reading Apple Music, Spotify and playlist files, and matching them on the server;
   - `Lyrics`: the server's lyrics and timed lines;
   - `HubKit`: a server's own tab (below);
   - `DeviceIdentity`: device approval (below);
   - `SharedKit`: what the app and its widgets share.
-- `Config/`: the Info.plist keys and entitlements of the app and the widgets.
+- `Config/`: the Info.plist keys and entitlements of the apps and the widgets.
 - `NavinxTests/` and `NavinxUITests/`: the app's tests; each package has its own under `Packages/<name>/Tests/`.
 - The rest of the root (`index.md`, `privacy/`, `support/`, `addons/`, `devices/`, `_config.yml`) is the website, served by GitHub Pages.
 

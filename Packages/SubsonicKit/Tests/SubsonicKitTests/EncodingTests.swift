@@ -52,7 +52,27 @@ struct EncodingTests {
         album.artists = [ArtistCredit(id: "r", name: "A")]
         album.starred = true
         album.songs = [fullSong]
+        album.releaseTypes = ["album", "compilation"]
+        album.originalReleaseDate = ReleaseDate(year: 1999, month: 3, day: 1)
+        album.releaseDate = ReleaseDate(year: 2001)
         #expect(try roundTrip(album) == album)
+    }
+
+    /// N101 (D386): Navidrome's release types and dates read, `{}` as none.
+    @Test func albumReleaseFields() throws {
+        let tagged = try JSONDecoder().decode(Album.self, from: Data(#"""
+            {"id": "a", "name": "N", "releaseTypes": ["EP"], "originalReleaseDate": {"year": 2019, "month": 8, "day": 9},
+             "releaseDate": {"year": 2020}}
+            """#.utf8))
+        #expect(tagged.releaseTypes == ["EP"])
+        #expect(tagged.originalReleaseDate == ReleaseDate(year: 2019, month: 8, day: 9))
+        #expect(tagged.releaseDate == ReleaseDate(year: 2020))
+        let untagged = try JSONDecoder().decode(Album.self, from: Data(#"""
+            {"id": "a", "name": "N", "releaseTypes": [], "originalReleaseDate": {}, "releaseDate": {}}
+            """#.utf8))
+        #expect(untagged.releaseTypes == [])
+        #expect(untagged.originalReleaseDate == nil)
+        #expect(untagged.releaseDate == nil)
     }
 
     @Test func artist() throws {

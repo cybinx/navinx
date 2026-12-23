@@ -1,3 +1,5 @@
+import AppCore
+import SubsonicKit
 import SwiftUI
 
 /// Adds a server and signs in to it: Flutter `AddServerScreen`
@@ -21,6 +23,8 @@ struct AddServerView: View {
     @State private var showAdvanced = false
     @State private var isConnecting = false
     @State private var errorMessage: String?
+    /// https was tried for an address typed without a scheme, and failed: http, to choose (N109).
+    @State private var httpChoice: PlainHTTPChoice?
     @State private var fieldErrors: [Field: String] = [:]
     @FocusState private var focus: Field?
 
@@ -29,6 +33,13 @@ struct AddServerView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if let errorMessage {
                     errorBanner(errorMessage).padding(.bottom, 16)
+                    if let httpChoice {
+                        PlainHTTPOffer(choice: httpChoice) {
+                            self.errorMessage = nil
+                            serverURL = httpChoice.address
+                        }
+                        .padding(.bottom, 16)
+                    }
                 }
                 form
             }
@@ -41,6 +52,7 @@ struct AddServerView: View {
         .navigationTitle("Add Server")
         .navigationBarTitleDisplayMode(.inline)
         .onSubmit(next)
+        .onChange(of: serverURL) { httpChoice = nil }
     }
 
     private var form: some View {
@@ -176,17 +188,18 @@ struct AddServerView: View {
     /// Flutter `_connectServer`. Its validators show the field's own label as the message.
     private func connect() {
         var errors: [Field: String] = [:]
-        if serverURL.trimmingCharacters(in: .whitespaces).isEmpty { errors[.server] = "Server URL *" }
+        let typed = ServerConfig.typed(serverURL)
+        if serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            errors[.server] = "Server URL *"
+        } else if typed == nil {
+            errors[.server] = "URL must start with http:// or https://"
+        }
         if username.trimmingCharacters(in: .whitespaces).isEmpty { errors[.username] = "Username *" }
         if password.isEmpty { errors[.password] = "Password *" }
         fieldErrors = errors
-        guard errors.isEmpty else { return }
+        guard errors.isEmpty, let typed else { return }
 
-        var url = serverURL.trimmingCharacters(in: .whitespaces)
-        // Either case: "HTTPS://host" pasted mustn't become "https://HTTPS://host".
-        if !url.lowercased().hasPrefix("http://") && !url.lowercased().hasPrefix("https://") {
-            url = "https://\(url)"
-        }
+        let url = typed.address
         let user = username.trimmingCharacters(in: .whitespaces)
         let name = profileName.trimmingCharacters(in: .whitespaces)
         let lan = homeNetworkURL.trimmingCharacters(in: .whitespaces)
@@ -194,6 +207,7 @@ struct AddServerView: View {
         focus = nil
         isConnecting = true
         errorMessage = nil
+        httpChoice = nil
         Task {
             let outcome = await account.signIn(
                 serverURL: url,
@@ -208,6 +222,9 @@ struct AddServerView: View {
             case .failed(let failure):
                 isConnecting = false
                 errorMessage = failure
+                if typed.assumedHTTPS {
+                    httpChoice = account.plainHTTPChoice(tried: url, message: failure).map { PlainHTTPChoice(tried: url, address: $0, failure: failure) }
+                }
             case .superseded:
                 // Something newer took over (a switch, a sign-out): nothing was added, and nothing failed.
                 isConnecting = false

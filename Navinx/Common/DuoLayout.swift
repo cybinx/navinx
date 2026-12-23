@@ -33,7 +33,7 @@ extension View {
         modifier(ReadsSideInsets(insets: insets))
     }
 
-    /// Keeps a row that scrolls past its frame (a chip row, Settings' tab strip, the hero) out of the
+    /// Keeps a row that scrolls past its frame (a chip row, Settings' tab strip) out of the
     /// Duo's side strip: what it draws ends where the pages do. A scroll view draws into the safe area
     /// (and with `scrollClipDisabled` past it), so it's masked to its layout frame, with room above and
     /// below for the glass's shadow. Nothing changes on a phone.
@@ -72,6 +72,25 @@ private struct ClippedToPages: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// `scrollsToPageEdges(margin:)` on the iPhone (N102, D387). On the Duo's cover display SwiftUI runs a sideways scroll
+/// view on under the side strip; in the simulator it also gives the scroll view the strip as room at its end, but on
+/// the owner's Duo it didn't, so a row stopped 84 pt short: its last cards stayed under the strip and the hero's last
+/// card half in it. Here the scroll view takes the strip as its own (`ignoresSafeArea`, so the system adds nothing)
+/// and the strip's width is added to that end's margin, so the row ends at the page's edge either way. Without the
+/// rail only `margin` is set.
+struct ScrollsToPageEdges: ViewModifier {
+    let margin: CGFloat
+    @Environment(\.sideInsets) private var sideInsets
+
+    func body(content: Content) -> some View {
+        let rail = sideInsets.hasRail
+        content
+            .contentMargins(.leading, margin + (rail ? sideInsets.leading : 0), for: .scrollContent)
+            .contentMargins(.trailing, margin + (rail ? sideInsets.trailing : 0), for: .scrollContent)
+            .ignoresSafeArea(.container, edges: rail ? .horizontal : [])
     }
 }
 

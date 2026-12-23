@@ -15,13 +15,23 @@ enum TestAudio {
         seconds: Double, sampleRate: Double = 44100, channels: Int = 1, bits: Int = 16, pitch: Float = 440, flac: Bool = true
     ) throws -> URL {
         let url = try directory().appending(path: "\(UUID().uuidString).\(flac ? "flac" : "caf")")
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(channels)) else {
-            throw CocoaError(.featureUnsupported)
+        let settings: [String: Any]
+        if flac {
+            var flacSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: channels,
+                AVLinearPCMBitDepthKey: bits,
+            ]
+            // More than two channels need their layout (N91): FLAC's order, as the decoder names it.
+            if channels > 2, let layout = AVAudioChannelLayout(layoutTag: FLACFormat.channelLayout(channels)) {
+                flacSettings[AVChannelLayoutKey] = Data(bytes: layout.layout, count: MemoryLayout<AudioChannelLayout>.size)
+            }
+            settings = flacSettings
+        } else {
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: AVAudioChannelCount(channels)) else {
+                throw CocoaError(.featureUnsupported)
+            }
+            settings = format.settings
         }
-        let settings: [String: Any] = flac
-            ? [AVFormatIDKey: kAudioFormatFLAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: channels,
-               AVLinearPCMBitDepthKey: bits]
-            : format.settings
         // The system's FLAC encoder takes its width from the samples it's handed: 16-bit integers for a
         // 16-bit file, floats for a 24-bit one.
         let isNarrow = flac && bits == 16
@@ -100,8 +110,10 @@ final class BlobConnections: FeedConnections, @unchecked Sendable {
 
     func start(_ request: URLRequest, handler: any FeedTaskHandler) -> any FeedTask {
         let sending = Sending()
-        let range = request.value(forHTTPHeaderField: "Range") ?? ""
-        let offset = Int(range.dropFirst("bytes=".count).dropLast()) ?? 0
+        let range = (request.value(forHTTPHeaderField: "Range") ?? "").dropFirst("bytes=".count).split(separator: "-", omittingEmptySubsequences: false)
+        let offset = range.first.flatMap { Int($0) } ?? 0
+        // A closed range (a head's, N96) ends where it says.
+        let last = range.count > 1 ? Int(range[1]).map { min($0, blob.count - 1) } : nil
         starts.append(Int64(offset))
         guard let url = request.url else { return sending }
         queue.async { [self] in
@@ -116,15 +128,15 @@ final class BlobConnections: FeedConnections, @unchecked Sendable {
             } else if sendsWholeOnly {
                 code = 200
             } else {
-                headers["Content-Range"] = "bytes \(offset)-\(blob.count - 1)/\(blob.count)"
-                headers["Content-Length"] = "\(blob.count - offset)"
+                headers["Content-Range"] = "bytes \(offset)-\(last ?? blob.count - 1)/\(blob.count)"
+                headers["Content-Length"] = "\((last ?? blob.count - 1) + 1 - offset)"
             }
             guard let response = HTTPURLResponse(url: url, statusCode: code, httpVersion: "HTTP/1.1", headerFields: headers),
                   handler.received(response) == .allow else {
                 handler.finished(URLError(.cancelled))
                 return
             }
-            var end = blob.count
+            var end = status == nil && !sendsWholeOnly ? (last ?? blob.count - 1) + 1 : blob.count
             var isCut = false
             if !cuts.isEmpty {
                 end = min(end, offset + cuts.removeFirst())

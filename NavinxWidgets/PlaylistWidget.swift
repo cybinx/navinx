@@ -45,7 +45,7 @@ struct PlaylistWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: WidgetKind.playlist, intent: PlaylistWidgetConfiguration.self, provider: PlaylistProvider()) { entry in
             PlaylistView(content: entry.content)
-                .containerBackground(for: .widget) { Color(.systemBackground) }
+                .containerBackground(for: .widget) { Color.widgetBackdrop }
         }
         .configurationDisplayName("Playlist")
         .description("Play one of your playlists in Navinx.")

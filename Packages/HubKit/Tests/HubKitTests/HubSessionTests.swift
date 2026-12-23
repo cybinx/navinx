@@ -1,5 +1,6 @@
 import DeviceIdentity
 import Foundation
+import Security
 import Synchronization
 import Testing
 @testable import HubKit
@@ -744,6 +745,18 @@ struct HubSessionTests {
 // MARK: - HTTP/3 and the knock at a knocking address (N82)
 
 extension HubSessionTests {
+    /// No key and no certificate for any profile. Not the real Keychain: on a Mac a test run reaches the
+    /// owner's own keychain (M0), and these tests never needed one.
+    private struct NoDeviceKeys: DeviceKeyStore {
+        func key(for profile: UUID) -> (any DeviceKey)? { nil }
+        func makeKey(for profile: UUID) throws -> any DeviceKey { throw CancellationError() }
+        func storeCertificate(_ certificate: Data, for profile: UUID) throws { throw CancellationError() }
+        func hasCertificate(for profile: UUID) -> Bool { false }
+        func identity(for profile: UUID) -> SecIdentity? { nil }
+        func removeCertificate(for profile: UUID) {}
+        func remove(profile: UUID) {}
+    }
+
     /// Certificates that know `host` takes knocks (its DNS record), or know nothing.
     private static func certificates(knocking host: String?) -> DeviceCertificates {
         let knocks = KnockDescriptors(defaults: UserDefaults(suiteName: "n82-\(UUID())")!)
@@ -752,7 +765,7 @@ extension HubSessionTests {
                              origin: DeviceOrigin(host: host, port: 443))
         }
         return DeviceCertificates(
-            store: KeychainDeviceKeys(), records: DeviceRecords(defaults: UserDefaults(suiteName: "n82-\(UUID())")!),
+            store: NoDeviceKeys(), records: DeviceRecords(defaults: UserDefaults(suiteName: "n82-\(UUID())")!),
             http3Switch: { true }, knocker: Knocker(descriptors: knocks)
         )
     }

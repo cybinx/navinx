@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -200,15 +201,28 @@ struct ArtistView: View {
             .padding(.bottom, 8)
     }
 
+    /// A sideways row of releases as Home's album rows, newest first, with the year under each name (N101, D386).
     @ViewBuilder
     private func albumSection(_ title: String, _ albums: [Album]) -> some View {
         if !albums.isEmpty {
-            sectionTitle(title)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: 2), spacing: 16) {
-                ForEach(albums) { AlbumPoster(album: $0) }
+            HorizontalSection(title: title, posterSide: Self.posterSide) {
+                ForEach(albums) { album in
+                    CoverCard(
+                        title: album.name,
+                        subtitle: DetailLogic.releaseYear(album).map(String.init),
+                        coverArt: album.coverArt,
+                        size: Self.posterSide,
+                        onTap: { openRoute(.album(album)) },
+                        onPlay: { Task { await player.playAlbum(album, client: account.client, toasts: toasts, downloads: downloads) } },
+                        isDownloaded: downloads.isAlbumDownloaded(album)
+                    )
+                    .albumContextMenu(album)
+                }
             }
-            .padding(.horizontal, 16)
             .padding(.bottom, 24)
         }
     }
+
+    /// Home's album cards' width.
+    private static let posterSide: CGFloat = 155
 }

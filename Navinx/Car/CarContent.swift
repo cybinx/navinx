@@ -59,6 +59,11 @@ nonisolated struct CarPage: Hashable, Sendable {
     var sections: [CarSection]
     /// Shown when no section has a row (the app's own text where it has one).
     var emptyText: String? = nil
+    /// It couldn't be loaded (no answer): `emptyText` says so, and it never takes the place of rows already
+    /// on screen (N109).
+    var isFailure = false
+
+    var hasRows: Bool { sections.contains { !$0.rows.isEmpty } }
 }
 
 nonisolated struct CarSection: Hashable, Sendable {
@@ -78,6 +83,9 @@ nonisolated struct CarRow: Identifiable, Hashable, Sendable {
     var action: CarAction
     /// The car marks it as playing.
     var isCurrentSong = false
+    /// The song a song's row plays, so its playing mark can follow the music without the page being asked
+    /// for again (N109); nil for rows that aren't a song's, and for Up Next's, which marks a place.
+    var songID: String? = nil
 }
 
 /// A cover the content can turn into an image (`CarContent.cover(_:pixels:)`): the server's cover-art id.
@@ -114,7 +122,8 @@ nonisolated enum CarChange: Hashable, Sendable {
     case library
     /// The queue changed: a visible Up Next page is filled again.
     case queue
-    /// The playing song or its heart changed: the playing marks and Now Playing's heart.
+    /// The playing song or its heart changed: the playing marks and Now Playing's heart. Only Up Next,
+    /// a page with no row, and Liked Songs (for the heart) are asked for again (`CarScreenRules.refills`).
     case song
 }
 
@@ -129,6 +138,8 @@ protocol CarContent: AnyObject {
     func perform(_ command: CarPlayCommand) async throws(IntentAnswer)
     func cover(_ cover: CarCover, pixels: Int) async -> UIImage?
     var isCurrentSongFavorite: Bool { get }
+    /// The playing song, as the rows' `songID`.
+    var currentSongID: String? { get }
     /// The playing song's album, for Now Playing's album line; nil when it has none or it can't be opened
     /// now (offline with none of its songs downloaded).
     var currentSongAlbum: CarDestination? { get }

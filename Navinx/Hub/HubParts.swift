@@ -1,6 +1,6 @@
+import AppCore
 import HubKit
 import SwiftUI
-import UIKit
 
 // The fixed set of parts the server's screens are built from (schema v1, `docs/log/C27.md`), drawn
 // as today's Add tab drew them (D30, D67, D72, D77). Every text comes from the server; accessibility
@@ -217,9 +217,7 @@ struct HubFieldView: View {
                 )
                 .font(.system(size: 17))
                 .focused($focused)
-                .keyboardType(part.keyboard == .url ? .URL : .default)
-                .textContentType(part.keyboard == .url ? .URL : nil)
-                .textInputAutocapitalization(.never)
+                .addressFieldTraits(isAddress: part.keyboard == .url)
                 .autocorrectionDisabled()
                 .submitLabel(part.returnKey == .search ? .search : .go)
                 .onSubmit(submit)

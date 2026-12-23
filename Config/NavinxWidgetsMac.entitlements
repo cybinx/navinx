@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The Mac's widgets extension (M7): the iPhone's sources and bundle ID; a Mac extension must be
+	     sandboxed. It reads the App Group's snapshot only and never talks to the server. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.com.cybinx.navinx.shared</string>
+	</array>
+</dict>
+</plist>

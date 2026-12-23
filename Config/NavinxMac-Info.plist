@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The Mac app's (M3), merged with the keys Xcode generates. Outside the synchronized NavinxMac/
+	     folder so it isn't copied in as a resource. The same texts and rules as the iPhone's
+	     (Config/Navinx-Info.plist); nothing iPhone-only (background modes, scenes, quick actions). -->
+
+	<!-- Plain http:// servers: the address is the user's own server, often http at home (C2). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+
+	<!-- Asked when the server is on the home network (C2). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Navinx uses the local network to connect to your music server.</string>
+
+	<!-- Asked before the import reads the Apple Music library (C75). -->
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Navinx reads your Apple Music library to find the same music on your server.</string>
+
+	<!-- Only the system's own encryption (HTTPS): no export paperwork at each upload. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+
+	<!-- Navinx's links (C39): only pages open. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.cybinx.navinx.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>navinx</string>
+			</array>
+		</dict>
+	</array>
+
+	<!-- What a drag inside the app carries (M7): a token for songs, an album or a playlist; only Navinx's own
+	     windows take it. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.cybinx.navinx.app.items</string>
+			<key>UTTypeDescription</key>
+			<string>Navinx Music</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

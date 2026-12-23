@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "Lyrics",
-    platforms: [.iOS("26.1")],
+    platforms: [.iOS("26.1"), .macOS("26.0")],
     products: [
         .library(name: "Lyrics", targets: ["Lyrics"]),
     ],

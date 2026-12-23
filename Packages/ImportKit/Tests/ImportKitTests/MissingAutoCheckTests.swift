@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ImportKit
 
-// N84: Check Again by itself (D332) and the Liked Songs page's grey rows (D333). Made-up names only.
+// N84: Check Again by itself (D352) and the Liked Songs page's grey rows (D353). Made-up names only.
 
 private struct CountingSearch: ImportServerSearch {
     var songs: [CatalogSong] = []
@@ -173,7 +173,7 @@ private enum Made {
         #expect(saved == state)
     }
 
-    // MARK: Liked Songs (D333)
+    // MARK: Liked Songs (D353)
 
     @Test func likedSongsRowsAreOnePerSongAndSkipWaitingParts() {
         var second = Made.liked

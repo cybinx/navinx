@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 import UIKit
 
@@ -22,6 +23,15 @@ import UIKit
 // Beside the player, scrolling a page down shrinks the bar to 0.70 (`TabBarShrinkRule`), so more of the page
 // shows; only reaching the top restores it (C92). Only in that half: the phone, the cover display and
 // the inner display without the player keep D74's behaviour.
+
+/// N105: the app's own motion at the display's full rate. A display link that names no rate is given 60 frames a second
+/// on a 120 Hz iPhone; and none goes past 60 unless the Info.plist says so (`CADisableMinimumFrameDurationOnPhone`,
+/// `Config/Navinx-Info.plist`).
+extension CADisplayLink {
+    func runsAtFullRate() {
+        preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    }
+}
 
 /// The tab bar and the strip around the split's open and close (UIKit).
 ///
@@ -466,21 +476,52 @@ enum DuoSplitChrome {
     static func shrink(_ isShrunk: Bool, animated: Bool = true) {
         guard SplitTrain.current == nil, let bar = UIKitTabBar.controller?.tabBar else { return }
         let scale = isShrunk ? shrunkScale : 1
+        let holder = barHolder(of: bar)
         // Scaled about the bar's middle, then moved down so the glass's foot (the tab buttons' bottom, above the
-        // home indicator's room) stays put. The bar's own frame is left alone (UIKit lays it out); only what it
+        // home indicator's room) stays put. No view's frame is touched (UIKit lays them out); only what the holder
         // draws is scaled.
-        let drop = TabBarShrinkRule.drop(scale: scale, height: bar.bounds.height, foot: glassFoot(in: bar))
-        let transform = CATransform3DConcat(CATransform3DMakeScale(scale, scale, 1), CATransform3DMakeTranslation(0, drop, 0))
-        guard !CATransform3DEqualToTransform(bar.layer.sublayerTransform, transform) else { return }
+        let transform = TabBarShrinkRule.transform(
+            scale: scale, bar: bar.bounds.size, foot: glassFoot(in: bar),
+            middle: SplitTrain.layoutCentre(bar, in: holder), holder: holder.bounds
+        )
+        guard !CATransform3DEqualToTransform(holder.layer.sublayerTransform, transform) else { return }
         guard animated, !UIAccessibility.isReduceMotionEnabled else {
-            bar.layer.sublayerTransform = transform
+            holder.layer.sublayerTransform = transform
             return
         }
         UIView.animate(springDuration: 0.45, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            bar.layer.sublayerTransform = transform
+            holder.layer.sublayerTransform = transform
         }
     }
 
+    /// The view whose drawing the shrink scales: the one that holds the bar and its glass together
+    /// (`_UIBottomTabBarGroupView` on iOS 27.2). N105: it was the bar's own layer, and the glass of the selection's lens,
+    /// lifted under a finger, then came out scaled twice (filmed: about half its size at 0.70, narrower than its tab, the
+    /// icons in it cut off and too big). Scaled with what holds it all, the lens is the big bar's at 0.70.
+    private static func barHolder(of bar: UITabBar) -> UIView {
+        var view: UIView = bar
+        while let above = view.superview, !(above is UIWindow) {
+            if String(describing: type(of: above)).contains("BottomTabBarGroupView") { return above }
+            view = above
+        }
+        return bar
+    }
+
+    /// A train starts: the shrink is drawn by the bar itself from here (the train's `sublayerTransform`), the same size at
+    /// the same place, and the holder is left as laid out. Returns how small the bar is drawn (1 when it isn't shrunk).
+    static func handShrinkToTrain(_ bar: UITabBar) -> CGFloat {
+        let holder = barHolder(of: bar)
+        let scale = holder.layer.sublayerTransform.m11
+        guard holder !== bar else { return scale > 0.05 && scale < 0.999 ? scale : 1 }
+        holder.layer.removeAnimation(forKey: "sublayerTransform")
+        holder.layer.sublayerTransform = CATransform3DIdentity
+        guard scale > 0.05, scale < 0.999 else { return 1 }
+        let middle = CGPoint(x: bar.bounds.midX, y: bar.bounds.midY)
+        bar.layer.sublayerTransform = TabBarShrinkRule.transform(
+            scale: scale, bar: bar.bounds.size, foot: glassFoot(in: bar), middle: middle, holder: bar.bounds
+        )
+        return scale
+    }
 
     /// The bottom of the bar's tab buttons, in the bar (its glass ends there; the bar's bounds go on under it to
     /// the window's foot). The bar's height if none is laid out.
@@ -760,8 +801,7 @@ final class SplitTrain: NSObject {
         guard let tabs, let window = tabs.view.window else { return finish() }
         let space: UIView = tabs.view
         let bar = tabs.tabBar
-        let drawn = bar.layer.sublayerTransform.m11
-        boardedScale = drawn > 0.05 && drawn < 0.999 ? drawn : 1
+        boardedScale = DuoSplitChrome.handShrinkToTrain(bar)
         let progress: CGFloat = target > 0.5 ? 0 : 1
         if target > 0.5, !carried {
             // The open: the tabs stand at rest (the rail, or the whole width's bar); they leave from there.
@@ -799,6 +839,7 @@ final class SplitTrain: NSObject {
             ifOnMainThread { self?.update(advance: false) }
         }
         let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.runsAtFullRate()
         link.add(to: .main, forMode: .common)
         self.link = link
         // C98: drawn once more after the frame's layout, just before Core Animation commits it (its own observer
@@ -1055,7 +1096,7 @@ final class SplitTrain: NSObject {
     /// C103: the rail's own draw-in. On the frame the bar becomes the rail its tabs aren't there yet (logged on the
     /// stand-in: none found), and the rail then fades in, glass and icons, over the next frames. The train ended
     /// there, so for those frames nothing solid stood in the rail's place: filmed, the icons and their glass
-    /// blinked pale as the close ended, what was left of the owner's "tabs still skip a little" once the icons
+    /// blinked pale as the close ended, what was left of the tabs\' small skip once the icons
     /// arrived on their slots. Now a picture of each car's icon carries on from where it was drawn into its slot
     /// (C100's landing, at its own speed), over the train's glass, and both stay until the rail's own stands
     /// solid under them (or `railWait` at most).
@@ -1312,7 +1353,7 @@ final class SplitTrain: NSObject {
         for lander in landers {
             lander.view.center = CGPoint(x: lander.slot.x + lander.residual.x * lander.share, y: lander.slot.y + lander.residual.y * lander.share)
         }
-        // C98 (the owner: "the backdrop for the glass background is a little buggy still for the tabs"): the bar's
+        // C98 (the glass behind the tabs went wrong): the bar's
         // glass isn't in the bar (a `_GlassGroupView` beside it matches the platter's layout, not the train's move),
         // so it stood where UIKit laid the bar out, and kept the bar's wide shape into the rail. While the train runs
         // the system's glass is hidden and a glass of the system's own kind is drawn at the train's place, its shape
@@ -1478,10 +1519,23 @@ final class SplitTrain: NSObject {
         return CGRect(x: centre.x - top.bounds.width / 2, y: centre.y - top.bounds.height / 2, width: top.bounds.width, height: top.bounds.height)
     }
 
-    /// Ends a layer's animations and its sublayers', leaving them where they're going.
+    /// Ends a layer's animations and its sublayers', leaving them where they're going. Not the ones that tie a layer to
+    /// another for good (`isTie`).
     static func settle(_ layer: CALayer) {
-        layer.removeAllAnimations()
+        for key in layer.animationKeys() ?? [] {
+            guard let animation = layer.animation(forKey: key), !isTie(animation) else { continue }
+            layer.removeAnimation(forKey: key)
+        }
         layer.sublayers?.forEach(settle)
+    }
+
+    /// N105: whether an animation is one of UIKit's standing ties, which keep a layer on another one and never end (iOS
+    /// 27.2: `CAMatchMoveAnimation`, and its kin for sizes and corners). The bar cuts the plain icon out under the
+    /// selection's lens with one ("_UILiquidLensView.punchout.matchPosition"), set once: removed with the rest at an open,
+    /// the cut stayed on the tab selected then, whose button was gone once another tab was selected, and the newly
+    /// selected icon was drawn twice.
+    static func isTie(_ animation: CAAnimation) -> Bool {
+        String(describing: type(of: animation)).hasPrefix("CAMatch")
     }
 
     /// The selection's lens in a tab bar's glass.
@@ -1744,6 +1798,7 @@ final class ToolbarFlight: NSObject {
         // Found at once if they're there already (the strip at the close's end), else looked for every frame.
         guard !flight.lookOnce() else { return }
         let link = CADisplayLink(target: flight, selector: #selector(tick))
+        link.runsAtFullRate()
         link.add(to: .main, forMode: .common)
         flight.link = link
     }
@@ -1988,6 +2043,17 @@ nonisolated struct TabBarShrinkRule: Equatable, Sendable {
     /// the bar's top, in a bar `height` tall) stays where it was.
     static func drop(scale: CGFloat, height: CGFloat, foot: CGFloat) -> CGFloat {
         (foot - height / 2) * (1 - scale)
+    }
+
+    /// What draws a bar of size `bar` (its middle at `middle` in a holder with bounds `holder`) at `scale` about that
+    /// middle, its `foot` kept in place: the holder's `sublayerTransform`, which works about the holder's own middle.
+    static func transform(scale: CGFloat, bar: CGSize, foot: CGFloat, middle: CGPoint, holder: CGRect) -> CATransform3D {
+        guard scale != 1 else { return CATransform3DIdentity }
+        let x = middle.x - holder.midX, y = middle.y - holder.midY
+        return CATransform3DConcat(
+            CATransform3DMakeScale(scale, scale, 1),
+            CATransform3DMakeTranslation(x * (1 - scale), y * (1 - scale) + drop(scale: scale, height: bar.height, foot: foot), 0)
+        )
     }
 
     /// Forgets the page (another page, another tab): the next offset starts afresh, and the bar is restored.

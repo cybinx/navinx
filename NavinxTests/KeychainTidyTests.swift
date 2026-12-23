@@ -1,3 +1,4 @@
+@testable import AppCore
 import Foundation
 import Security
 import Testing

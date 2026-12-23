@@ -49,6 +49,32 @@ nonisolated enum CarScreenRules {
         page.sections.allSatisfy(\.rows.isEmpty) ? page.emptyText : nil
     }
 
+    // MARK: - Changes
+
+    /// Whether a page on screen is asked for again. A new song only moves the marks on the rows already
+    /// there (N109): asking again for every page cost the server a request each, at every song. Up Next
+    /// starts from the playing song, so it is; Liked Songs is when the playing song's heart changed
+    /// (`songMoved` false). A page that shows no row (`shown`: it failed, or came back empty) tries again
+    /// with each song, so it recovers by itself; one still on its way (nil) is left to arrive.
+    static func refills(_ destination: CarDestination, on change: CarChange, songMoved: Bool, shown: CarPage? = nil) -> Bool {
+        switch change {
+        case .state, .library: true
+        case .queue: destination == .queue
+        case .song: destination == .queue || (destination == .favorites && !songMoved) || shown?.hasRows == false
+        }
+    }
+
+    /// Whether `page` may take the place of what is on screen: not a failure in the place of rows (N109).
+    static func replaces(_ shown: CarPage?, with page: CarPage) -> Bool {
+        guard page.isFailure, let shown else { return true }
+        return !shown.hasRows
+    }
+
+    /// Whether a row has the playing mark now: a song's by what plays, any other as the content made it.
+    static func isPlaying(_ row: CarRow, currentSongID: String?) -> Bool {
+        row.songID.map { $0 == currentSongID } ?? row.isCurrentSong
+    }
+
     // MARK: - A row
 
     struct RowMarks: Hashable {

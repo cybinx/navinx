@@ -328,3 +328,104 @@ private func ids(_ queue: PlayQueue) -> [String] { queue.songs.map(\.id) }
         #expect(ids(restored) == ["a", "b"])
     }
 }
+
+/// The Mac's drop between the queue's rows and Play Next for several songs (M7).
+@Suite struct PlayQueueInsertTests {
+    @Test func songsGoInBeforeThePlaceInOrder() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c"), startIndex: 0)
+        queue.insert(songs("x", "y"), at: 2)
+        #expect(ids(queue) == ["a", "b", "x", "y", "c"])
+        #expect(queue.current?.id == "a")
+    }
+
+    @Test func aPlaceBeforeTheCurrentSongKeepsItPlaying() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c"), startIndex: 1)
+        queue.insert(songs("x", "y"), at: 0)
+        #expect(ids(queue) == ["x", "y", "a", "b", "c"])
+        #expect(queue.current?.id == "b")
+    }
+
+    @Test func aPlacePastTheEndAppends() {
+        var queue = PlayQueue()
+        queue.load(songs("a"))
+        queue.insert(songs("x"), at: 9)
+        #expect(ids(queue) == ["a", "x"])
+    }
+
+    @Test func anEmptyQueueStartsAtTheFirst() {
+        var queue = PlayQueue()
+        queue.insert(songs("x", "y"), at: 0)
+        #expect(queue.current?.id == "x")
+    }
+
+    @Test func amongAutoDJsSongsTheyAreTheUsers() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b"))
+        queue.appendAutoplay(songs("p", "q", "r"))
+        queue.insert(songs("x"), at: 3)
+        #expect(ids(queue) == ["a", "b", "p", "x", "q", "r"])
+        #expect(queue.autoplayStart == 4)
+    }
+
+    @Test func whileShuffledTheyFollowTheSameSongInTheOriginalOrder() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c", "d", "e"), startIndex: 0)
+        queue.setShuffle(true)
+        let before = queue.songs[queue.currentIndex].id
+        queue.insert(songs("x", "y"), at: queue.currentIndex + 1)
+        #expect(queue.songs[queue.currentIndex + 1].id == "x")
+        queue.setShuffle(false)
+        let order = ids(queue)
+        let at = order.firstIndex(of: before)!
+        #expect(Array(order[(at + 1)...(at + 2)]) == ["x", "y"])
+    }
+
+    // The user's queue (N88, M20): a drop into "Next in Queue" queues; a drop elsewhere keeps it together.
+
+    @Test func aDropIntoTheQueueIsQueuedAtItsPlace() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c"), startIndex: 0)
+        queue.enqueue(songs("q1", "q2"))
+        queue.insert(songs("x"), at: 2, queued: true)
+        #expect(ids(queue) == ["a", "q1", "x", "q2", "b", "c"])
+        #expect(queue.queuedRange == 1..<4)
+    }
+
+    @Test func aQueuedDropRightAfterTheCurrentSongStartsTheQueue() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c"), startIndex: 0)
+        queue.insert(songs("x", "y"), at: 1, queued: true)
+        #expect(ids(queue) == ["a", "x", "y", "b", "c"])
+        #expect(queue.queuedRange == 1..<3)
+        // A new list keeps them next, as Add to Queue's.
+        queue.load(songs("m", "n"), keepingQueue: true)
+        #expect(ids(queue) == ["m", "x", "y", "n"])
+    }
+
+    @Test func aQueuedDropPastTheQueueLandsAtItsEnd() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c"), startIndex: 0)
+        queue.enqueue(songs("q1"))
+        queue.insert(songs("x"), at: 4, queued: true)
+        #expect(ids(queue) == ["a", "q1", "x", "b", "c"])
+        #expect(queue.queuedRange == 1..<3)
+    }
+
+    @Test func aPlainDropInsideTheQueueGoesAfterIt() {
+        var queue = PlayQueue()
+        queue.load(songs("a", "b", "c"), startIndex: 0)
+        queue.enqueue(songs("q1", "q2"))
+        queue.insert(songs("x"), at: 2)
+        #expect(ids(queue) == ["a", "q1", "q2", "x", "b", "c"])
+        #expect(queue.queuedRange == 1..<3)
+    }
+
+    @Test func withNothingCurrentADropIsTheListNotTheQueue() {
+        var queue = PlayQueue()
+        queue.insert(songs("x", "y"), at: 0, queued: true)
+        #expect(queue.current?.id == "x")
+        #expect(queue.queuedRange.isEmpty)
+    }
+}

@@ -6,7 +6,7 @@ import PackageDescription
 // package, so the extension stays small and never holds a login.
 let package = Package(
     name: "SharedKit",
-    platforms: [.iOS("26.1")],
+    platforms: [.iOS("26.1"), .macOS("26.0")],
     products: [
         .library(name: "SharedKit", targets: ["SharedKit"]),
     ],

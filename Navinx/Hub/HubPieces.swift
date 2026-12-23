@@ -1,5 +1,5 @@
+import AppCore
 import SwiftUI
-import UIKit
 
 /// Flutter's `AddCard` in glass mode (C12, D30): a frosted card with 22 pt corners. What sits inside
 /// stays plain (no glass in glass). `glass: false` is Flutter's translucent card, for content that has
@@ -30,6 +30,7 @@ struct HubCard<Content: View>: View {
 /// two hue-shifted neighbours, so the glass cards have colour behind them.
 struct HubBackdrop: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.self) private var environment
 
     /// Centre (fractions of width and height) and radius (fraction of width), as Flutter's.
     private static let blobs: [(x: CGFloat, y: CGFloat, r: CGFloat, hueShift: Double)] = [
@@ -38,13 +39,12 @@ struct HubBackdrop: View {
 
     var body: some View {
         let strength = colorScheme == .dark ? 0.42 : 0.30
-        let accent = UIColor(Palette.accent)
         GeometryReader { geometry in
             ZStack {
                 Palette.background
                 ForEach(Self.blobs.indices, id: \.self) { index in
                     let blob = Self.blobs[index]
-                    let color = Color(uiColor: accent.shiftingHSLHue(by: blob.hueShift))
+                    let color = Palette.accent.shiftingHSLHue(by: blob.hueShift, in: environment)
                     RadialGradient(
                         stops: [
                             .init(color: color.opacity(strength), location: 0),
@@ -62,50 +62,6 @@ struct HubBackdrop: View {
     }
 }
 
-extension UIColor {
-    /// The colour with its HSL hue turned by `degrees` (Flutter's `HSLColor.withHue`).
-    func shiftingHSLHue(by degrees: Double) -> UIColor {
-        guard degrees != 0 else { return self }
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        getRed(&r, green: &g, blue: &b, alpha: &a)
-        let (h, s, l) = Self.hsl(r: r, g: g, b: b)
-        let hue = (h + degrees).truncatingRemainder(dividingBy: 360)
-        let (nr, ng, nb) = Self.rgb(h: hue < 0 ? hue + 360 : hue, s: s, l: l)
-        return UIColor(red: nr, green: ng, blue: nb, alpha: a)
-    }
-
-    nonisolated static func hsl(r: Double, g: Double, b: Double) -> (h: Double, s: Double, l: Double) {
-        let maxValue = max(r, g, b), minValue = min(r, g, b)
-        let l = (maxValue + minValue) / 2
-        let delta = maxValue - minValue
-        guard delta > 0 else { return (0, 0, l) }
-        let s = delta / (1 - abs(2 * l - 1))
-        var h: Double
-        switch maxValue {
-        case r: h = 60 * ((g - b) / delta).truncatingRemainder(dividingBy: 6)
-        case g: h = 60 * ((b - r) / delta + 2)
-        default: h = 60 * ((r - g) / delta + 4)
-        }
-        if h < 0 { h += 360 }
-        return (h, s, l)
-    }
-
-    nonisolated static func rgb(h: Double, s: Double, l: Double) -> (Double, Double, Double) {
-        let c = (1 - abs(2 * l - 1)) * s
-        let x = c * (1 - abs((h / 60).truncatingRemainder(dividingBy: 2) - 1))
-        let m = l - c / 2
-        let (r, g, b): (Double, Double, Double) = switch h {
-        case ..<60: (c, x, 0)
-        case ..<120: (x, c, 0)
-        case ..<180: (0, c, x)
-        case ..<240: (0, x, c)
-        case ..<300: (x, 0, c)
-        default: (c, 0, x)
-        }
-        return (r + m, g + m, b + m)
-    }
-}
-
 /// The 6 pt progress bar, moving while there's no value (Flutter `LinearProgressIndicator`).
 struct HubProgressBar: View {
     let value: Double?
@@ -119,7 +75,7 @@ struct HubProgressBar: View {
                     Capsule().fill(Palette.accent).frame(width: max(6, width * value))
                         .animation(.easeOut(duration: 0.3), value: value)
                 } else {
-                    TimelineView(.animation) { context in
+                    TimelineView(.animation(minimumInterval: 1.0 / 60)) { context in
                         let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.4) / 1.4
                         Capsule().fill(Palette.accent)
                             .frame(width: width * 0.35)
@@ -142,7 +98,7 @@ struct HubProgressBar: View {
 struct HubPicture: View {
     let url: URL?
     let aspect: CGFloat
-    @State private var shown: (url: URL, image: UIImage)?
+    @State private var shown: (url: URL, image: PlatformImage)?
     @State private var width: CGFloat = 0
     @Environment(\.displayScale) private var scale
 
@@ -160,7 +116,7 @@ struct HubPicture: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .overlay {
                 if let shown, shown.url == url {
-                    Image(uiImage: shown.image).resizable().scaledToFill()
+                    Image(platformImage: shown.image).resizable().scaledToFill()
                 } else {
                     placeholder
                 }
@@ -169,7 +125,7 @@ struct HubPicture: View {
             .task(id: Load(url: url, pixels: pixels)) {
                 guard let url, pixels > 0 else { return }
                 let cache = ArtworkCache.shared
-                let image: UIImage?
+                let image: PlatformImage?
                 if let hit = cache.cached(url: url, maxPixel: pixels) {
                     image = hit
                 } else {
@@ -206,10 +162,10 @@ struct HubCover: View {
     let url: URL?
     let size: CGFloat
     /// The picture loaded, with the address it's for: one for another address isn't shown.
-    @State private var shown: (url: URL, image: UIImage)?
+    @State private var shown: (url: URL, image: PlatformImage)?
     @Environment(\.displayScale) private var scale
 
-    private var image: UIImage? {
+    private var image: PlatformImage? {
         guard let shown, shown.url == url else { return nil }
         return shown.image
     }
@@ -217,7 +173,7 @@ struct HubCover: View {
     var body: some View {
         ZStack {
             if let image {
-                Image(uiImage: image).resizable().scaledToFill()
+                Image(platformImage: image).resizable().scaledToFill()
             } else {
                 LinearGradient(
                     colors: [Palette.accent, Palette.accent.opacity(0.45)], startPoint: .topLeading, endPoint: .bottomTrailing
@@ -235,7 +191,7 @@ struct HubCover: View {
         .task(id: url) {
             guard let url else { return }
             let pixels = ArtworkCache.pixels(size: size, scale: scale)
-            let image: UIImage?
+            let image: PlatformImage?
             if let hit = ArtworkCache.shared.cached(url: url, maxPixel: pixels.decode) {
                 image = hit
             } else {

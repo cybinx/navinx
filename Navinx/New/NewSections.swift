@@ -1,3 +1,4 @@
+import AppCore
 import SubsonicKit
 import SwiftUI
 
@@ -27,8 +28,9 @@ struct ArrivalsRow: View {
             }
             .padding(.horizontal, 16)
         }
-        .frame(height: Self.height)
         .scrollClipDisabled()
+        .scrollsToPageEdges()
+        .frame(height: Self.height)
     }
 }
 
@@ -95,14 +97,34 @@ private enum HeroMetrics {
     }
 }
 
+/// Where the hero's cards stand on a page wider than one card (N105).
+nonisolated enum HeroPlacement {
+    /// The room at both ends of the row. Centred: the card at rest in the page's middle, as on a phone. From the edge
+    /// (the Duo): the first card at the page's gutter and the next ones after it, up to the page's far edge.
+    static func margin(pageWidth: CGFloat, card: CGFloat, startsAtEdge: Bool) -> CGFloat {
+        startsAtEdge ? 16 : max(pageWidth - card, 0) / 2
+    }
+
+    /// The dot lit. From the edge the last cards share the page, so none of them but the first can reach its start: at
+    /// the row's end it's the last one's.
+    static func dot(current: Int?, count: Int, isAtEnd: Bool) -> Int {
+        isAtEnd ? max(count - 1, 0) : current ?? 0
+    }
+}
+
 /// The newest albums as large swipeable cards, each just showing the edge of the next.
 struct FeaturedHero: View {
     let albums: [Album]
     let pageWidth: CGFloat
+    /// The Duo: the cards start at the page's gutter, so a wide page has no empty room left of the first one, and run on
+    /// under the side strip (N105).
+    var startsAtEdge = false
     let onOpen: (Album) -> Void
     let onPlay: (Album) -> Void
 
     @State private var currentID: Album.ID?
+    /// The row scrolled as far as it goes (only looked at when it starts at the edge).
+    @State private var isAtEnd = false
 
     var body: some View {
         let card = HeroMetrics.card(pageWidth: pageWidth)
@@ -120,19 +142,36 @@ struct FeaturedHero: View {
                 }
                 .scrollTargetLayout()
             }
-            .contentMargins(.horizontal, max(pageWidth - card, 0) / 2, for: .scrollContent)
             .scrollTargetBehavior(.viewAligned(limitBehavior: .alwaysByOne))
-            .scrollPosition(id: $currentID, anchor: .center)
+            .scrollPosition(id: $currentID, anchor: startsAtEdge ? .leading : .center)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                let end = geometry.contentSize.width + geometry.contentInsets.trailing - geometry.containerSize.width
+                return startsAtEdge && end > -geometry.contentInsets.leading + 1 && geometry.contentOffset.x >= end - 1
+            } action: { isAtEnd = $1 }
             .scrollClipDisabled()
+            // The last card pages fully into view on the Duo too (N102).
+            .scrollsToPageEdges(margin: HeroPlacement.margin(pageWidth: pageWidth, card: card, startsAtEdge: startsAtEdge))
             .frame(height: HeroMetrics.labelBlockHeight + card)
-            // On the Duo the next card must not show in the side strip: the row ends where the pages do (C17).
-            .clippedToPages()
+            // On the Duo the next card runs on under the side strip to the display's edge, as the rows below do (D397).
+            .modifier(EndsWithPage(isOn: !startsAtEdge))
 
             if albums.count > 1 {
-                FeaturePageDots(count: albums.count, current: albums.firstIndex { $0.id == currentID } ?? 0)
+                FeaturePageDots(count: albums.count, current: HeroPlacement.dot(
+                    current: albums.firstIndex { $0.id == currentID }, count: albums.count, isAtEnd: isAtEnd
+                ))
             }
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// A turned phone's hero still ends where the page does; the Duo's doesn't (D397).
+private struct EndsWithPage: ViewModifier {
+    let isOn: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isOn { content.clippedToPages() } else { content }
     }
 }
 
@@ -237,6 +276,7 @@ private struct FeaturePageDots: View {
 /// Flutter's first-load hero: a square at the card's place, with the dots' room below it.
 struct FeaturedHeroPlaceholder: View {
     let pageWidth: CGFloat
+    var startsAtEdge = false
 
     var body: some View {
         let card = HeroMetrics.card(pageWidth: pageWidth)
@@ -245,7 +285,8 @@ struct FeaturedHeroPlaceholder: View {
             .frame(width: card, height: card)
             .padding(.top, HeroMetrics.labelBlockHeight)
             .padding(.bottom, 22)
-            .frame(maxWidth: .infinity)
+            .padding(.leading, startsAtEdge ? 16 : 0)
+            .frame(maxWidth: .infinity, alignment: startsAtEdge ? .leading : .center)
     }
 }
 

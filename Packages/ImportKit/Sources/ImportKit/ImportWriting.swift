@@ -30,6 +30,8 @@ public struct ImportOutcome: Sendable, Hashable {
     public var madePlaylists: [Made] = []
     /// Songs added to playlists made before (Check Again).
     public var addedSongs = 0
+    /// Songs that already stood at their place in their playlist, so they only left the list (N109).
+    public var alreadyThereSongs = 0
     public var favouritedSongs = 0
     public var favouritedAlbums = 0
     public var favouritedArtists = 0
@@ -43,19 +45,23 @@ public struct ImportOutcome: Sendable, Hashable {
     }
 }
 
-/// The Done page's heading: all of it in, most of it in (something failed), or nothing made yet (all of
-/// it was only remembered, as when every part waits).
+/// The Done page's heading: all of it in, most of it in (something failed), nothing in (every write
+/// failed, N109), or nothing made yet (all of it was only remembered, as when every part waits).
 public struct ImportDoneHeading: Sendable, Hashable {
-    public enum Mark: Sendable, Hashable { case allIn, mostIn, nothingMade }
+    public enum Mark: Sendable, Hashable { case allIn, mostIn, nothingIn, nothingMade }
 
     public var mark: Mark
     public var title: String
-    /// The line under the title (only when nothing was made).
+    /// The line under the title (only when nothing was made or nothing got in).
     public var line: String?
 
     /// `remembered`: the groups the import put on the Missing Music list.
     public init(outcome: ImportOutcome, remembered: [MissingGroup]) {
-        if !outcome.failures.isEmpty {
+        if !outcome.failures.isEmpty, outcome.wroteNothing {
+            mark = .nothingIn
+            title = "Nothing was imported."
+            line = "Your server didn't take any of it. It's kept on your Missing Music list, so nothing is lost."
+        } else if !outcome.failures.isEmpty {
             mark = .mostIn
             title = "Most of it is in."
         } else if !outcome.wroteNothing {
@@ -174,11 +180,14 @@ public enum ImportWriting {
                 case .insert(let groupID, let playlistID, let songs):
                     let current = try await writer.playlistSongIDs(playlistID)
                     // As the playlist's page shows them: after their neighbours (C79), else by place.
-                    let placed = group.map { MissingPlacement.placing(songs, group: $0, into: current) }
-                        ?? MissingList.placing(songs, into: current, missingPositions: list.missingPositions(of: groupID))
-                    try await writer.setPlaylistSongs(playlistID, songIDs: placed)
+                    let settled = group.map { MissingPlacement.settling(songs, group: $0, into: current) }
+                        ?? .init(songIDs: MissingList.placing(songs, into: current, missingPositions: list.missingPositions(of: groupID)), added: songs)
+                    // Another device with the same list, or a write whose answer never came, may have put
+                    // them there already (N109): nothing to write then.
+                    if !settled.added.isEmpty { try await writer.setPlaylistSongs(playlistID, songIDs: settled.songIDs) }
                     list.written(write)
-                    outcome.addedSongs += songs.count
+                    outcome.addedSongs += settled.added.count
+                    outcome.alreadyThereSongs += settled.alreadyThere.count
                 case .create(_, let name, let songIDs, _):
                     if taken == nil { taken = Set(((try? await writer.ownedPlaylistNames()) ?? []).map(ImportNaming.key)) }
                     let made = ImportNaming.name(for: name, source: group?.source ?? .spotifyDataDownload, taken: taken ?? [])

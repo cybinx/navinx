@@ -1,3 +1,5 @@
+import AppCore
+import SubsonicKit
 import SwiftUI
 
 /// The sign-in screen when nobody is signed in: Flutter `LoginScreen`
@@ -5,8 +7,8 @@ import SwiftUI
 /// no "Music Source" picker (Subsonic only, D4); no certificate options or their hints (D11), so
 /// "Advanced Options" holds only the profile name; the title is "Navinx" (Flutter shows "Musly").
 ///
-/// The same screen edits a saved login (D139, the user: "the exact same screen … with all the same
-/// info"): Edit Server opens it filled in with `editing`, and a login whose password was refused or is
+/// The same screen edits a saved login (D139: the very same screen, with all the same
+/// information): Edit Server opens it filled in with `editing`, and a login whose password was refused or is
 /// missing comes back to it filled in the same way. Connecting keeps it that profile, whatever was changed.
 struct LoginView: View {
     @Environment(AccountModel.self) private var account
@@ -27,16 +29,19 @@ struct LoginView: View {
     @State private var showsMoreOptions = false
     @State private var fieldErrors: [Field: String] = [:]
     @State private var failureMessage: String?
+    /// The https address tried for one typed without a scheme, and the http one offered instead (N109).
+    @State private var httpChoice: PlainHTTPChoice?
     @State private var isConnecting = false
     @FocusState private var focus: Field?
 
     /// Editing, the state can stay signed in while the new details are checked, so the screen keeps its own.
     private var isLoading: Bool { editing == nil ? account.state == .authenticating : isConnecting }
 
-    /// Flutter `_buildErrorCard`: its own error, else the provider's after a failed login.
+    /// Editing, the screen's own error; else the account's last failure, whatever started it (Connect or a
+    /// saved server's chip).
     private var shownError: String? {
         if editing != nil { return failureMessage }
-        return failureMessage ?? (account.state == .error ? account.error : nil)
+        return account.state == .error ? account.error : nil
     }
 
     /// The saved login this screen is filled in with: the one being edited, else one whose password was
@@ -159,6 +164,15 @@ struct LoginView: View {
                     toasts.show("Error copied to clipboard")
                 }
                 .padding(.top, 24)
+                // Only under the failure it answers.
+                if let httpChoice, httpChoice.failure == shownError {
+                    PlainHTTPOffer(choice: httpChoice) {
+                        // The failure showing goes; the next one shows.
+                        account.dismissError()
+                        serverURL = httpChoice.address
+                    }
+                    .padding(.top, 12)
+                }
             }
 
             Button(action: login) {
@@ -181,7 +195,10 @@ struct LoginView: View {
             // Not in Flutter (C54, the second App Store check): help and the policy before signing in.
             if editing == nil { pageLinks.padding(.top, 20) }
         }
-        .onChange(of: [serverURL, username, password, profileName]) { failureMessage = nil }
+        .onChange(of: [serverURL, username, password, profileName]) {
+            failureMessage = nil
+            httpChoice = nil
+        }
     }
 
     /// The sign-in screen's Help and Privacy Policy, the pages About's rows open (D181), in the browser.
@@ -226,12 +243,13 @@ struct LoginView: View {
 
     /// Flutter `_login` with the form's validators.
     private func login() {
-        let url = serverURL.trimmingCharacters(in: .whitespaces)
+        let typed = ServerConfig.typed(serverURL)
+        let url = typed?.address ?? ""
         let user = username.trimmingCharacters(in: .whitespaces)
         var errors: [Field: String] = [:]
-        if url.isEmpty {
+        if serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             errors[.server] = "Please enter server URL"
-        } else if !url.lowercased().hasPrefix("http://") && !url.lowercased().hasPrefix("https://") {
+        } else if typed == nil {
             errors[.server] = "URL must start with http:// or https://"
         }
         if user.isEmpty { errors[.username] = "Please enter username" }
@@ -240,6 +258,7 @@ struct LoginView: View {
         guard errors.isEmpty else { return }
 
         failureMessage = nil
+        httpChoice = nil
         focus = nil
         let name = profileName.trimmingCharacters(in: .whitespaces)
         let editing = editing
@@ -259,6 +278,9 @@ struct LoginView: View {
             isConnecting = false
             if case .failed(let message) = outcome {
                 failureMessage = message
+                if typed?.assumedHTTPS == true {
+                    httpChoice = account.plainHTTPChoice(tried: url, message: message).map { PlainHTTPChoice(tried: url, address: $0, failure: message) }
+                }
             } else if outcome == .superseded {
                 // Something newer took over: the edit wasn't saved, so it isn't reported as connected (item 16).
             } else if editing != nil, account.approval != nil {
@@ -312,6 +334,37 @@ private struct SignInFailureCard: View {
         .background(color.opacity(0.08), in: .rect(cornerRadius: 12))
         .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(color.opacity(0.35)) }
         .accessibilityIdentifier("signInFailure")
+    }
+}
+
+/// What was tried for an address typed without a scheme, and the same address with http (N109).
+struct PlainHTTPChoice: Equatable {
+    let tried: String
+    let address: String
+    /// The failure's message, which it stands under.
+    let failure: String
+}
+
+/// Under a failed sign-in at an address typed without a scheme (N109): https was tried, and http is the
+/// person's to choose. Choosing only fills the field in, where the "Insecure HTTP" warning then shows;
+/// nothing is sent until they connect.
+struct PlainHTTPOffer: View {
+    let choice: PlainHTTPChoice
+    let choose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Navinx tried \(choice.tried). If your server doesn't use https, you can choose http.")
+                .font(.system(size: 13))
+                .foregroundStyle(Palette.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Use \(choice.address)", action: choose)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Palette.accent)
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("usePlainHTTP")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -1,9 +1,11 @@
 import SharedKit
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#endif
 import WidgetKit
 
-/// The app's default accent, red `FA243C` (`AppearanceModel.Accent.standard`, D331; purple D193 to N83):
+/// The app's default accent, red `FA243C` (`AppearanceModel.Accent.standard`, D351; purple D193 to N83):
 /// the widgets don't follow the accent chosen in the app.
 let navinxAccent = Color(red: 0xFA / 255, green: 0x24 / 255, blue: 0x3C / 255)
 
@@ -97,4 +99,15 @@ struct WidgetMessage: View {
 extension WidgetMessage {
     static let signedOut = WidgetMessage(systemImage: "person.crop.circle", text: "Open Navinx to sign in")
     static let nothingPlayed = WidgetMessage(systemImage: "music.note", text: "Nothing played yet")
+}
+
+extension Color {
+    /// The widgets' backdrop: the system's background (on a Mac, the window's, M7).
+    static var widgetBackdrop: Color {
+        #if canImport(UIKit)
+        Color(.systemBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
 }

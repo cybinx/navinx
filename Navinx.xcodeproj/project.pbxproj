@@ -16,6 +16,17 @@
 		A1000000000000000000B007 /* NavinxWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000014 /* NavinxWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1000000000000000000B008 /* DeviceIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E007 /* DeviceIdentity */; };
 		A1000000000000000000B009 /* ImportKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E008 /* ImportKit */; };
+		A1000000000000000000B010 /* AppCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E009 /* AppCore */; };
+		A1000000000000000000B011 /* SubsonicKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E010 /* SubsonicKit */; };
+		A1000000000000000000B012 /* PlaybackKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E011 /* PlaybackKit */; };
+		A1000000000000000000B013 /* Lyrics in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E012 /* Lyrics */; };
+		A1000000000000000000B014 /* HubKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E013 /* HubKit */; };
+		A1000000000000000000B015 /* SharedKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E014 /* SharedKit */; };
+		A1000000000000000000B016 /* DeviceIdentity in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E015 /* DeviceIdentity */; };
+		A1000000000000000000B017 /* ImportKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E016 /* ImportKit */; };
+		A1000000000000000000B018 /* AppCore in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E017 /* AppCore */; };
+		A1000000000000000000B019 /* SharedKit in Frameworks */ = {isa = PBXBuildFile; productRef = A1000000000000000000E018 /* SharedKit */; };
+		A1000000000000000000B020 /* NavinxWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A10000000000000000000016 /* NavinxWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -40,6 +51,13 @@
 			remoteGlobalIDString = A10000000000000000000104;
 			remoteInfo = NavinxWidgets;
 		};
+		A1000000000000000000C004 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A10000000000000000000106;
+			remoteInfo = "NavinxWidgets Mac";
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -50,6 +68,17 @@
 			dstSubfolderSpec = 13;
 			files = (
 				A1000000000000000000B007 /* NavinxWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000074 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A1000000000000000000B020 /* NavinxWidgets.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -68,11 +97,50 @@
 		A1000000000000000000F006 /* SharedKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = SharedKit; path = Packages/SharedKit; sourceTree = "<group>"; };
 		A1000000000000000000F007 /* DeviceIdentity */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = DeviceIdentity; path = Packages/DeviceIdentity; sourceTree = "<group>"; };
 		A1000000000000000000F008 /* ImportKit */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = ImportKit; path = Packages/ImportKit; sourceTree = "<group>"; };
+		A1000000000000000000F009 /* AppCore */ = {isa = PBXFileReference; lastKnownFileType = wrapper; name = AppCore; path = Packages/AppCore; sourceTree = "<group>"; };
+		A10000000000000000000015 /* Navinx.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Navinx.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A10000000000000000000016 /* NavinxWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NavinxWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		A10000000000000000000026 /* Exceptions for "Navinx" folder in "Navinx Mac" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Common/AppGlass.swift,
+				Common/BoldTrack.swift,
+				Common/CoverCards.swift,
+				Common/FilterChipStyle.swift,
+				Common/FlowLayout.swift,
+				Common/NeutralAlert.swift,
+				Common/Toast.swift,
+				Hub/HubParts.swift,
+				Hub/HubPieces.swift,
+				Hub/HubSearchSection.swift,
+				Hub/HubView.swift,
+				Import/ImportFlowView.swift,
+				Intents/LibraryEntities.swift,
+				Intents/NavinxIntents.swift,
+				Intents/SpotlightIndex.swift,
+				Library/MissingSongsBar.swift,
+				New/NewSections.swift,
+				PrivacyInfo.xcprivacy,
+				Recap/RecapView.swift,
+				Settings/AdminDevicePages.swift,
+				Settings/AdminSettingsPage.swift,
+				Settings/AdminUsersSection.swift,
+				Settings/SettingsPieces.swift,
+				Settings/ServerAddOnsSection.swift,
+			);
+			target = A10000000000000000000105 /* Navinx Mac */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000021 /* Navinx */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				A10000000000000000000026 /* Exceptions for "Navinx" folder in "Navinx Mac" target */,
+			);
 			path = Navinx;
 			sourceTree = "<group>";
 		};
@@ -91,6 +159,11 @@
 			path = NavinxWidgets;
 			sourceTree = "<group>";
 		};
+		A10000000000000000000025 /* NavinxMac */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = NavinxMac;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -105,6 +178,7 @@
 				A1000000000000000000B005 /* SharedKit in Frameworks */,
 				A1000000000000000000B008 /* DeviceIdentity in Frameworks */,
 				A1000000000000000000B009 /* ImportKit in Frameworks */,
+				A1000000000000000000B010 /* AppCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -130,6 +204,29 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000072 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000B011 /* SubsonicKit in Frameworks */,
+				A1000000000000000000B012 /* PlaybackKit in Frameworks */,
+				A1000000000000000000B013 /* Lyrics in Frameworks */,
+				A1000000000000000000B014 /* HubKit in Frameworks */,
+				A1000000000000000000B015 /* SharedKit in Frameworks */,
+				A1000000000000000000B016 /* DeviceIdentity in Frameworks */,
+				A1000000000000000000B017 /* ImportKit in Frameworks */,
+				A1000000000000000000B018 /* AppCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000082 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000B019 /* SharedKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -143,10 +240,12 @@
 				A1000000000000000000F006 /* SharedKit */,
 				A1000000000000000000F007 /* DeviceIdentity */,
 				A1000000000000000000F008 /* ImportKit */,
+				A1000000000000000000F009 /* AppCore */,
 				A10000000000000000000021 /* Navinx */,
 				A10000000000000000000022 /* NavinxTests */,
 				A10000000000000000000023 /* NavinxUITests */,
 				A10000000000000000000024 /* NavinxWidgets */,
+				A10000000000000000000025 /* NavinxMac */,
 				A10000000000000000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -158,6 +257,8 @@
 				A10000000000000000000012 /* NavinxTests.xctest */,
 				A10000000000000000000013 /* NavinxUITests.xctest */,
 				A10000000000000000000014 /* NavinxWidgets.appex */,
+				A10000000000000000000015 /* Navinx.app */,
+				A10000000000000000000016 /* NavinxWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -191,6 +292,7 @@
 				A1000000000000000000E005 /* SharedKit */,
 				A1000000000000000000E007 /* DeviceIdentity */,
 				A1000000000000000000E008 /* ImportKit */,
+				A1000000000000000000E009 /* AppCore */,
 			);
 			productName = Navinx;
 			productReference = A10000000000000000000011 /* Navinx.app */;
@@ -265,6 +367,61 @@
 			productReference = A10000000000000000000014 /* NavinxWidgets.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		A10000000000000000000105 /* Navinx Mac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000205 /* Build configuration list for PBXNativeTarget "Navinx Mac" */;
+			buildPhases = (
+				A10000000000000000000071 /* Sources */,
+				A10000000000000000000072 /* Frameworks */,
+				A10000000000000000000073 /* Resources */,
+				A10000000000000000000074 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A1000000000000000000D004 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000025 /* NavinxMac */,
+			);
+			name = "Navinx Mac";
+			packageProductDependencies = (
+				A1000000000000000000E010 /* SubsonicKit */,
+				A1000000000000000000E011 /* PlaybackKit */,
+				A1000000000000000000E012 /* Lyrics */,
+				A1000000000000000000E013 /* HubKit */,
+				A1000000000000000000E014 /* SharedKit */,
+				A1000000000000000000E015 /* DeviceIdentity */,
+				A1000000000000000000E016 /* ImportKit */,
+				A1000000000000000000E017 /* AppCore */,
+			);
+			productName = Navinx;
+			productReference = A10000000000000000000015 /* Navinx.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000106 /* NavinxWidgets Mac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A10000000000000000000206 /* Build configuration list for PBXNativeTarget "NavinxWidgets Mac" */;
+			buildPhases = (
+				A10000000000000000000081 /* Sources */,
+				A10000000000000000000082 /* Frameworks */,
+				A10000000000000000000083 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A10000000000000000000024 /* NavinxWidgets */,
+			);
+			name = "NavinxWidgets Mac";
+			packageProductDependencies = (
+				A1000000000000000000E018 /* SharedKit */,
+			);
+			productName = NavinxWidgets;
+			productReference = A10000000000000000000016 /* NavinxWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -289,6 +446,12 @@
 					A10000000000000000000104 = {
 						CreatedOnToolsVersion = 27.2;
 					};
+					A10000000000000000000105 = {
+						CreatedOnToolsVersion = 27.2;
+					};
+					A10000000000000000000106 = {
+						CreatedOnToolsVersion = 27.2;
+					};
 				};
 			};
 			buildConfigurationList = A10000000000000000000200 /* Build configuration list for PBXProject "Navinx" */;
@@ -309,6 +472,8 @@
 				A10000000000000000000102 /* NavinxTests */,
 				A10000000000000000000103 /* NavinxUITests */,
 				A10000000000000000000104 /* NavinxWidgets */,
+				A10000000000000000000105 /* Navinx Mac */,
+				A10000000000000000000106 /* NavinxWidgets Mac */,
 			);
 		};
 /* End PBXProject section */
@@ -336,6 +501,20 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A10000000000000000000063 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000073 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000083 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -373,6 +552,20 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A10000000000000000000071 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A10000000000000000000081 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -391,6 +584,11 @@
 			target = A10000000000000000000104 /* NavinxWidgets */;
 			targetProxy = A1000000000000000000C003 /* PBXContainerItemProxy */;
 		};
+		A1000000000000000000D004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A10000000000000000000106 /* NavinxWidgets Mac */;
+			targetProxy = A1000000000000000000C004 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -404,7 +602,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				DEVELOPMENT_TEAM = 892CT5GVGH;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -420,7 +618,7 @@
 				);
 				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.1.2;
+				MARKETING_VERSION = 1.1.3;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -442,7 +640,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CLANG_ENABLE_OBJC_ARC = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 16;
+				CURRENT_PROJECT_VERSION = 10;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				DEVELOPMENT_TEAM = 892CT5GVGH;
 				ENABLE_NS_ASSERTIONS = NO;
@@ -452,7 +650,7 @@
 				GCC_NO_COMMON_BLOCKS = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 26.1;
 				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
-				MARKETING_VERSION = 1.1.2;
+				MARKETING_VERSION = 1.1.3;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -653,6 +851,130 @@
 			};
 			name = Release;
 		};
+		A10000000000000000000351 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/NavinxMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 9;
+				MARKETING_VERSION = 1.1.3;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/NavinxMac-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Navinx;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 cybinx";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cybinx.navinx.app;
+				PRODUCT_NAME = Navinx;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+			};
+			name = Debug;
+		};
+		A10000000000000000000352 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/NavinxMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 9;
+				MARKETING_VERSION = 1.1.3;
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/NavinxMac-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Navinx;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 cybinx";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cybinx.navinx.app;
+				PRODUCT_NAME = Navinx;
+				SDKROOT = macosx;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+			};
+			name = Release;
+		};
+		A10000000000000000000361 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NavinxWidgetsMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				MARKETING_VERSION = 1.1.3;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/NavinxWidgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Navinx;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cybinx.navinx.app.widgets;
+				PRODUCT_NAME = NavinxWidgets;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+			};
+			name = Debug;
+		};
+		A10000000000000000000362 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NavinxWidgetsMac.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 9;
+				MARKETING_VERSION = 1.1.3;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Config/NavinxWidgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Navinx;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					"@executable_path/../../../../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 26.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.cybinx.navinx.app.widgets;
+				PRODUCT_NAME = NavinxWidgets;
+				SDKROOT = macosx;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = macosx;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -701,6 +1023,24 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A10000000000000000000205 /* Build configuration list for PBXNativeTarget "Navinx Mac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000351 /* Debug */,
+				A10000000000000000000352 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A10000000000000000000206 /* Build configuration list for PBXNativeTarget "NavinxWidgets Mac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A10000000000000000000361 /* Debug */,
+				A10000000000000000000362 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -735,6 +1075,46 @@
 		A1000000000000000000E008 /* ImportKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ImportKit;
+		};
+		A1000000000000000000E009 /* AppCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AppCore;
+		};
+		A1000000000000000000E010 /* SubsonicKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SubsonicKit;
+		};
+		A1000000000000000000E011 /* PlaybackKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PlaybackKit;
+		};
+		A1000000000000000000E012 /* Lyrics */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = Lyrics;
+		};
+		A1000000000000000000E013 /* HubKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = HubKit;
+		};
+		A1000000000000000000E014 /* SharedKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SharedKit;
+		};
+		A1000000000000000000E015 /* DeviceIdentity */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DeviceIdentity;
+		};
+		A1000000000000000000E016 /* ImportKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ImportKit;
+		};
+		A1000000000000000000E017 /* AppCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AppCore;
+		};
+		A1000000000000000000E018 /* SharedKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SharedKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

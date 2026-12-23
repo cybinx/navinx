@@ -4,7 +4,7 @@ title: Device approval
 
 # Device approval
 
-This page is for people who run their own music server and want it to let in only the iPhones they have approved. If you only listen, you don't need it: the [support page]({{ '/support/' | relative_url }}) says what you'll see.
+This page is for people who run their own music server and want it to let in only the iPhones and Macs they have approved. Where it says iPhone, a Mac does the same (its `system` is `macOS <version>`), except for App Attest, which a Mac doesn't have. If you only listen, you don't need it: the [support page]({{ '/support/' | relative_url }}) says what you'll see.
 
 ## What it is
 

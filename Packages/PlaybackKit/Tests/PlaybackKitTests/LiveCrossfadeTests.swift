@@ -3,10 +3,8 @@ import Testing
 import SubsonicKit
 @testable import PlaybackKit
 
-/// Measures `CrossfadeEngine` on two real players against a real server (C19). Read-only: it streams
-/// and never scrobbles. Skipped without `TEST_RUNNER_PLAYBACKKIT_LIVE`, as `LiveGaplessTests`. Its
-/// songs are an album's third and fourth, so it never streams the same song as the other live suites
-/// at the same moment (CoreMedia −12640 otherwise).
+/// Measures a crossfade against a real server (C19, N95). Read-only: it streams and never scrobbles. Skipped without
+/// `TEST_RUNNER_PLAYBACKKIT_LIVE`, as `LiveGaplessTests`.
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["PLAYBACKKIT_LIVE"] != nil))
 struct LiveCrossfadeTests {
@@ -25,145 +23,78 @@ struct LiveCrossfadeTests {
         )
     }
 
-    private func pair(_ client: SubsonicClient) async throws -> [Song] {
-        let albums = try await client.albumList(.alphabeticalByName, size: 50)
-        for album in albums {
-            let songs = try await client.albumSongs(albumID: album.id)
-            if songs.count >= 4, (songs[2].duration ?? 0) > 30, (songs[3].duration ?? 0) > 30 {
-                return [songs[2], songs[3]]
-            }
-        }
-        throw CancellationError()
-    }
-
-    private struct Sample: CustomStringConvertible {
-        let at: TimeInterval
-        let volumes: [Float]
-        let times: [TimeInterval]
-        let sounding: [Bool]
-        var description: String {
-            String(format: "%5.1f  A vol %.2f t %6.2f %@ | B vol %.2f t %6.2f %@", at,
-                   volumes[0], times[0], sounding[0] ? "▶︎" : "‖", volumes[1], times[1], sounding[1] ? "▶︎" : "‖")
-        }
-    }
-
-    private func sample(_ engine: CrossfadeEngine, since start: ContinuousClock.Instant) -> Sample {
-        let players = engine.children.map { $0 as! QueuePlayerEngine }
-        return Sample(
-            at: (ContinuousClock.now - start) / .seconds(1),
-            volumes: players.map(\.volume),
-            times: players.map { $0.hasItem ? $0.currentSeconds : .nan },
-            sounding: players.map(\.isSoundingNow)
-        )
-    }
-
-    /// A 4 s crossfade, from 8 s before the first song's end: both play during the overlap, the
-    /// volumes cross, the old player stops, `.advanced` comes once, at the overlap's start.
-    @Test func theSongsOverlap() async throws {
+    /// N95: a 6 s crossfade between two streamed FLACs on Navinx's own engine (muted), mixed into its one renderer:
+    /// `.advanced` comes as the overlap starts (6 s before the first song's end, the second song's clock at 0),
+    /// the overlap is over 6 s later, and nothing fails. Numbers to `PLAYBACKKIT_LIVE_OUT` when named.
+    @Test func theOwnEngineCrossfadesTwoFLACs() async throws {
         let client = try client()
-        let pair = try await pair(client)
-        let engine = CrossfadeEngine()
-        let clock = ContinuousClock()
-        var advances: [ContinuousClock.Instant] = []
-        var ended = false
-        engine.onEvent = { event in
-            if event == .advanced { advances.append(clock.now) }
-            if event == .ended { ended = true }
+        var found: [Song] = []
+        var albums = Set<String>()
+        for album in try await client.albumList(.random, size: 60) where found.count < 2 {
+            guard let song = try await client.albumSongs(albumID: album.id)
+                .first(where: { $0.suffix?.lowercased() == "flac" && ($0.duration ?? 0) > 40 }),
+                  albums.insert(album.id).inserted else { continue }
+            found.append(song)
         }
-        let length = TimeInterval(pair[0].duration ?? 0)
-        engine.volume = 0.9
-        engine.load(client.streamURL(songID: pair[0].id), start: length - 8, next: nil)
-        engine.setNext(client.streamURL(songID: pair[1].id), crossfade: Crossfade(length: 4, listedDuration: length))
-        engine.play()
-        let start = clock.now
-        var samples: [Sample] = []
-        while clock.now - start < .seconds(14) {
-            samples.append(sample(engine, since: start))
-            try await Task.sleep(for: .milliseconds(100))
+        try #require(found.count == 2, "two FLACs over 40 s on two albums not found")
+        func source(_ song: Song) -> SongSource {
+            SongSource(
+                url: client.streamURL(songID: song.id), kind: .untouched(suffix: song.suffix, contentType: song.contentType)
+            )
         }
-        engine.stop()
-        print("LiveCrossfadeTests: overlap\n" + samples.map(\.description).joined(separator: "\n"))
-
-        #expect(advances.count == 1)
-        #expect(!ended)
-        let both = samples.filter { $0.sounding[0] && $0.sounding[1] }
-        let overlap = Double(both.count) / 10
-        print("LiveCrossfadeTests: both sounding for \(overlap) s; advanced at \(advances.first.map { ($0 - start) / .seconds(1) } ?? -1) s")
-        #expect(overlap > 3 && overlap < 5)
-        // Crossing: somewhere in the overlap B is louder than A.
-        #expect(both.contains { $0.volumes[1] > $0.volumes[0] } && both.contains { $0.volumes[0] > $0.volumes[1] })
-        // At the end only the new song plays, at its full volume.
-        let last = try #require(samples.dropLast().last)
-        let new = engine.activeIndex
-        #expect(last.sounding[new] && !last.sounding[1 - new])
-        #expect(abs(last.volumes[new] - 0.9) < 0.001)
-    }
-
-    /// A 300 ms fade-out to a pause, then a fade-in: the player keeps sounding while it falls.
-    @Test func aPauseFades() async throws {
-        let client = try client()
-        let pair = try await pair(client)
-        let engine = CrossfadeEngine()
-        var reports: [Bool] = []
-        engine.onEvent = { if case .playing(let playing) = $0 { reports.append(playing) } }
-        engine.load(client.streamURL(songID: pair[1].id), start: 10, next: nil)
-        engine.play()
-        let player = engine.children[engine.activeIndex] as! QueuePlayerEngine
-        #expect(await eventually(.seconds(10)) { player.isSoundingNow })
-        try await Task.sleep(for: .seconds(1))
+        let engine = SampleEngine()
+        engine.volume = 0
         let clock = ContinuousClock()
-        let start = clock.now
-        engine.pause(fadeOut: 0.3)
-        var samples: [Sample] = []
-        while clock.now - start < .seconds(0.6) {
-            samples.append(sample(engine, since: start))
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        print("LiveCrossfadeTests: fade-out\n" + samples.map(\.description).joined(separator: "\n"))
-        let index = engine.activeIndex
-        #expect(samples.first?.sounding[index] == true)
-        #expect(samples.contains { $0.sounding[index] && $0.volumes[index] < 0.7 && $0.volumes[index] > 0.05 })
-        #expect(samples.last?.sounding[index] == false)
-        // Nothing said "playing" while it fell.
-        #expect(reports.last == false && !reports.dropFirst().contains(true))
-
-        engine.play(fadeIn: 0.3)
-        #expect(await eventually(.seconds(3)) { player.volume == 1 && player.isSoundingNow })
-        engine.stop()
-    }
-
-    /// With no crossfade lined up the engine only forwards: the change is still gapless.
-    @Test func offIsStillGapless() async throws {
-        let client = try client()
-        let pair = try await pair(client)
-        let engine = CrossfadeEngine()
-        let clock = ContinuousClock()
-        var advancedAt: ContinuousClock.Instant?
-        var realDuration: TimeInterval = 0
-        var before: [(at: ContinuousClock.Instant, position: TimeInterval)] = []
-        var after: [(at: ContinuousClock.Instant, position: TimeInterval)] = []
-        engine.onEvent = { event in
+        var durations: [TimeInterval] = []
+        var failure: String?
+        var stalls = 0
+        var advanced: (place: TimeInterval, cameIn: TimeInterval, at: ContinuousClock.Instant)?
+        var flushesBefore = 0
+        engine.onEvent = { [unowned engine] event in
             switch event {
-            case .advanced: advancedAt = clock.now
-            case .duration(let seconds): if advancedAt == nil { realDuration = seconds }
-            case .position(let seconds) where seconds > 0:
-                if advancedAt == nil { before.append((clock.now, seconds)) } else { after.append((clock.now, seconds)) }
+            case .duration(let seconds): durations.append(seconds)
+            case .failed(let message, _): failure = message
+            case .buffering(true): stalls += 1
+            case .advanced:
+                let place = engine.currentTime ?? -1
+                advanced = (place, engine.timelineTime - place, clock.now)
+                flushesBefore = engine.systemFlushCount
             default: break
             }
         }
-        let length = TimeInterval(pair[0].duration ?? 0)
-        engine.load(client.streamURL(songID: pair[0].id), start: length - 4, next: client.streamURL(songID: pair[1].id))
+        let listed = TimeInterval(found[0].duration ?? 0)
+        let lead: TimeInterval = 15
+        engine.load(source(found[0]), start: listed - lead, next: nil)
+        engine.setNext(source(found[1]), crossfade: Crossfade(length: 6, listedDuration: listed))
         engine.play()
-        #expect(await eventually(.seconds(40)) { advancedAt != nil })
-        #expect(await eventually(.seconds(5)) { after.count > 4 })
-        // The other child never loaded anything.
-        #expect(!engine.children[1 - engine.activeIndex].hasItem)
+        #expect(await eventually(.seconds(30)) { engine.isSoundingNow || failure != nil })
+        let started = clock.now
+        // The first song's place at the timeline's 0.
+        let origin = (engine.currentTime ?? 0) - engine.timelineTime
+        #expect(await eventually(.seconds(40)) { advanced != nil || failure != nil })
+        #expect(failure == nil)
+        let real = try #require(durations.first)
+        let came = try #require(advanced)
+        // The overlap's start on the timeline: the first song's real end less 6 s, counted from where it started.
+        let expectedIn = real - 6 - origin
+        #expect(abs(came.cameIn - expectedIn) < 0.01, "came in at \(came.cameIn) s, \(expectedIn) expected")
+        #expect(came.place < 0.5)
+        #expect(engine.isOverlapping)
+        #expect(await eventually(.seconds(15)) { !engine.isOverlapping || failure != nil })
+        let overlapWall = (clock.now - came.at) / .seconds(1)
+        #expect(failure == nil)
+        #expect(durations.count == 2)
+        let wall = (came.at - started) / .seconds(1)
+        // Inside the overlap only a wait for audio (a restart from the playhead) ends it early; with none it lasts 6 s.
+        let flushesInside = engine.systemFlushCount - flushesBefore
+        if flushesInside == 0 { #expect(overlapWall > 5) }
         engine.stop()
-        let last = try #require(before.last)
-        let songEnd = last.at + .seconds(realDuration - last.position)
-        let seams = after.dropFirst().map { ((($0.at - .seconds($0.position)) - songEnd) / .seconds(1)) }
-        let seam = seams.sorted()[seams.count / 2]
-        print("LiveCrossfadeTests: seam with crossfade off \(seam) s")
-        #expect(abs(seam) < 0.05)
+        let line = "own engine crossfade 6 s, two FLACs: .advanced \(String(format: "%.3f", came.cameIn)) s in on the timeline "
+            + "(\(String(format: "%.3f", expectedIn)) expected), the new song's clock at \(String(format: "%.3f", came.place)) s when told, "
+            + "\(String(format: "%.2f", wall)) wall s after the start, overlap over \(String(format: "%.2f", overlapWall)) s later; "
+            + "\(stalls) waits for audio, \(engine.systemFlushCount) restarts from the playhead (\(flushesInside) inside the overlap); durations \(durations)\n"
+        if let out = ProcessInfo.processInfo.environment["PLAYBACKKIT_LIVE_OUT"] {
+            try line.write(toFile: out, atomically: true, encoding: .utf8)
+        }
     }
 }

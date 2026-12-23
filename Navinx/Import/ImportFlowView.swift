@@ -1,10 +1,12 @@
+import AppCore
 import ImportKit
 import SwiftUI
 
 /// The import after the reading (C75 part A), one entry for every way in: choose what to bring, find it
 /// on the server, answer the close matches, decide what happens to what is missing, then one confirm
 /// writes it. Shown in a sheet over the import's page. Not in the Flutter app: the owner's own design,
-/// built from Settings' rows and sections.
+/// built from Settings' rows and sections. Shared with the Mac (M6); its bottom bar and notes are each app's own
+/// (`ImportPieces.swift` here).
 struct ImportFlowView: View {
     @Environment(AccountModel.self) private var account
     @Environment(LibraryModel.self) private var savedLibrary
@@ -35,7 +37,7 @@ struct ImportFlowView: View {
             }
             .background(Palette.background)
             .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 if flow.step != .writing && flow.step != .done {
                     ToolbarItem(placement: .cancellationAction) {
@@ -331,7 +333,7 @@ private struct ImportPickPage: View {
         }
         .background(Palette.background)
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
     }
 }
 
@@ -712,7 +714,8 @@ private struct ImportDoneStep: View {
                 .padding(.top, 16)
                 let lines = ImportOutcomeLines.lines(outcome, remembered: flow.rememberedCount)
                 if !lines.isEmpty {
-                    SettingsSection(title: "IMPORTED") {
+                    // With nothing written, the one line is what was only remembered (N109).
+                    SettingsSection(title: outcome.wroteNothing ? "REMEMBERED" : "IMPORTED") {
                         ForEach(lines, id: \.self) { line in
                             if line != lines.first { SettingsRule(indent: 16) }
                             SettingsRow(title: line) { EmptyView() }
@@ -745,7 +748,7 @@ private struct ImportDoneStep: View {
     private func mark(_ mark: ImportDoneHeading.Mark) -> String {
         switch mark {
         case .allIn: "checkmark.circle.fill"
-        case .mostIn: "exclamationmark.circle.fill"
+        case .mostIn, .nothingIn: "exclamationmark.circle.fill"
         case .nothingMade: "clock.circle.fill"
         }
     }
@@ -759,6 +762,7 @@ enum ImportOutcomeLines {
             lines.append("Made \u{201C}\(made.name)\u{201D} with \(SettingsFormat.songs(made.songCount).lowercased())")
         }
         if outcome.addedSongs > 0 { lines.append("Added \(SettingsFormat.songs(outcome.addedSongs).lowercased()) to playlists") }
+        if outcome.alreadyThereSongs > 0 { lines.append("\(SettingsFormat.songs(outcome.alreadyThereSongs)) already in \(outcome.alreadyThereSongs == 1 ? "its playlist" : "their playlists")") }
         if outcome.favouritedSongs > 0 { lines.append("Added \(SettingsFormat.songs(outcome.favouritedSongs).lowercased()) to favorites") }
         if outcome.favouritedAlbums > 0 { lines.append("Added \(SettingsFormat.count(outcome.favouritedAlbums, "album")) to favorites") }
         if outcome.favouritedArtists > 0 { lines.append("Added \(SettingsFormat.count(outcome.favouritedArtists, "artist")) to favorites") }
@@ -768,51 +772,6 @@ enum ImportOutcomeLines {
 }
 
 // MARK: - Pieces
-
-/// The step's one button at the bottom, full width, with a line under it.
-struct ImportBottomBar: View {
-    let title: String
-    let isEnabled: Bool
-    let note: String?
-    let identifier: String
-    let action: () -> Void
-
-    var body: some View {
-        VStack(spacing: 8) {
-            Button(action: action) {
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 4)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(Palette.accent)
-            .disabled(!isEnabled)
-            .accessibilityIdentifier(identifier)
-            if let note {
-                Text(note)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Palette.secondaryText)
-                    .multilineTextAlignment(.center)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(Palette.background)
-    }
-}
-
-extension View {
-    /// A step's explaining text, as the import page's.
-    func importNote() -> some View {
-        font(.system(size: 15))
-            .foregroundStyle(Palette.secondaryText)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-    }
-}
 
 extension SettingsFormat {
     /// "1 album", "12 albums".
@@ -847,43 +806,6 @@ extension MissingChoice {
     }
 }
 
-extension MatchReason {
-    /// The reason in the app's words.
-    var shownText: String {
-        switch self {
-        case .sameSong: "The same song"
-        case .sameAlbum: "The same album"
-        case .sameName: "The same artist"
-        case .otherVersion(let mark): "Another version (\(mark.shownName))"
-        case .otherAlbum(let album): album.isEmpty ? "On another album" : "On another album: \(album)"
-        case .otherLength(let seconds): "A different length (\(seconds) seconds apart)"
-        case .noArtistGiven: "No artist was given; only the title matches"
-        case .partOfName: "Only part of the name matches"
-        case .similarTitle: "A similar title"
-        case .artistNotOnServer: "The artist isn't on your server"
-        case .notOnServer: "Not on your server"
-        case .notChecked: "Couldn't be checked with your server"
-        case .refused: "You refused the close match"
-        }
-    }
-}
-
-extension VersionMark {
-    var shownName: String {
-        switch self {
-        case .live: "live"
-        case .acoustic: "acoustic"
-        case .demo: "demo"
-        case .remix: "remix"
-        case .instrumental: "instrumental"
-        case .edit: "edit"
-        case .mono: "mono"
-        case .remaster: "remaster"
-        case .edition: "another edition"
-        }
-    }
-}
-
 // MARK: - The entry
 
 /// What the flow starts from: one reading's library (the ways in give it).
@@ -899,6 +821,7 @@ extension View {
     func importFlow(_ item: Binding<ImportFlowItem?>) -> some View {
         sheet(item: item) { item in
             ImportFlowView(library: item.library, onFinished: item.onFinished)
+                .sheetSize(width: 600, height: 720)
         }
     }
 }

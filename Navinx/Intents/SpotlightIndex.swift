@@ -1,3 +1,4 @@
+import AppCore
 import AppIntents
 import CoreSpotlight
 import Foundation

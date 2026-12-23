@@ -1,3 +1,4 @@
+import AppCore
 import CarPlay
 import SharedKit
 import UIKit

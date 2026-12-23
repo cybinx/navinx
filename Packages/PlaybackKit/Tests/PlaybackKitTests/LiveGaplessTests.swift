@@ -39,7 +39,8 @@ struct LiveGaplessTests {
         }
         try #require(pair.count == 2, "No album with two songs")
 
-        let engine = QueuePlayerEngine()
+        let engine = SampleEngine()
+        engine.volume = 0
         var advancedAt: ContinuousClock.Instant?
         var startedAt: ContinuousClock.Instant?
         var startPosition: TimeInterval = 0

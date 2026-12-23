@@ -1,3 +1,4 @@
+import AppCore
 import Foundation
 import SharedKit
 import SubsonicKit
@@ -5,6 +6,13 @@ import SubsonicKit
 // The car's content (C71 part B) as pure functions: plain values in, a page out, so the tests need no
 // server, no player and no window. `CarContentModel` gathers the values, keeps the lists and plays.
 // No `import CarPlay` here: the screens draw these pages.
+
+/// How the car orders the playlists (D385): the phone's Library sort and this device's playlist plays.
+/// Recently played with no plays (`init()`) is Recents' order.
+nonisolated struct CarPlaylistOrder: Equatable, Sendable {
+    var sort: LibrarySort = .recentlyPlayed
+    var plays: [String: Date] = [:]
+}
 
 /// A page's songs, kept for "from this song on" (`CarPlayCommand.songs`): one list per part of the page
 /// (Home has one per song section); a row's index counts through the parts in order.
@@ -185,7 +193,8 @@ nonisolated enum CarContentPages {
         let cover = cover(song.coverArt)
         return CarRow(
             id: id, title: song.title, subtitle: song.artist, cover: cover, symbol: cover == nil ? "music.note" : nil,
-            action: .play(.songs(of: list, startAt: index)), isCurrentSong: song.id == currentSongID
+            action: .play(.songs(of: list, startAt: index)), isCurrentSong: song.id == currentSongID,
+            songID: song.id
         )
     }
 
@@ -336,7 +345,7 @@ nonisolated enum CarContentPages {
         }
         if section.isSongs {
             guard let songs else {
-                return CarContentBuilt(page: CarPage(title: title, sections: [], emptyText: section.errorText))
+                return CarContentBuilt(page: CarPage(title: title, sections: [], emptyText: section.errorText, isFailure: true))
             }
             let rows = songs.enumerated().map { index, song in
                 songRow(song, id: "song-\(index)", list: .newSection(title), index: index, currentSongID: currentSongID)
@@ -346,7 +355,7 @@ nonisolated enum CarContentPages {
             return CarContentBuilt(page: cut(page, to: limits), songs: CarContentSongs(songs))
         }
         guard let albums else {
-            return CarContentBuilt(page: CarPage(title: title, sections: [], emptyText: section.errorText))
+            return CarContentBuilt(page: CarPage(title: title, sections: [], emptyText: section.errorText, isFailure: true))
         }
         // Fresh From Artists' cards say the artist and the year; the others the artist.
         let isFresh = title == "Fresh From Artists You Play"
@@ -360,11 +369,13 @@ nonisolated enum CarContentPages {
 
     // MARK: Library and Playlists (D210, D239)
 
-    /// The phone's Library rows (`LibraryEntries`, by Recents): Liked Songs, Downloaded Songs, then
-    /// "Albums" and "Artists" (D239), then the playlists. Albums and Artists come before the playlists, so
+    /// The phone's Library rows (`LibraryEntries`, in the phone's sort, D385): Liked Songs, Downloaded Songs,
+    /// then "Albums" and "Artists" (D239), then the playlists. Albums and Artists come before the playlists, so
     /// a long list of playlists can't push them past the car's limit.
-    static func library(playlists: [Playlist], downloadedCount: Int, limits: CarLimits) -> CarPage {
-        let entries = LibraryEntries.build(sort: .recents, source: .init(playlists: playlists, downloadedCount: downloadedCount))
+    static func library(playlists: [Playlist], downloadedCount: Int, order: CarPlaylistOrder = .init(), limits: CarLimits) -> CarPage {
+        let entries = LibraryEntries.build(
+            sort: order.sort, source: .init(playlists: playlists, downloadedCount: downloadedCount, plays: order.plays)
+        )
         var rows: [CarRow] = []
         for entry in entries {
             switch entry.kind {
@@ -386,8 +397,9 @@ nonisolated enum CarContentPages {
     }
 
     /// The playlists alone, as the Library lists them.
-    static func playlists(_ playlists: [Playlist], limits: CarLimits) -> CarPage {
-        let rows = LibraryEntries.build(sort: .recents, source: .init(playlists: playlists)).compactMap { entry -> CarRow? in
+    static func playlists(_ playlists: [Playlist], order: CarPlaylistOrder = .init(), limits: CarLimits) -> CarPage {
+        let source = LibraryEntries.Source(playlists: playlists, plays: order.plays)
+        let rows = LibraryEntries.build(sort: order.sort, source: source).compactMap { entry -> CarRow? in
             guard case .playlist(let playlist) = entry.kind else { return nil }
             return playlistRow(playlist, id: entry.id, subtitle: entry.subtitle, limits: limits)
         }

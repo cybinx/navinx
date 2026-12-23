@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -5,6 +6,9 @@ import SwiftUI
 extension EnvironmentValues {
     /// Pushes a page onto the current tab's stack.
     @Entry var openLibraryRoute: (LibraryRoute) -> Void = { _ in }
+    /// The playlist whose page the rows are on: playback started there is a play of it, for the Library's
+    /// Recently played sort (D385, `PlaylistPlays`).
+    @Entry var playlistPlayedFrom: String?
 }
 
 /// Flutter `SongTile`. Tapping plays `list` from this song; swiping right adds it to the queue;
@@ -26,6 +30,7 @@ struct SongRow: View {
     @Environment(PlayerModel.self) private var player
     @Environment(AccountModel.self) private var account
     @Environment(DownloadModel.self) private var downloads
+    @Environment(\.playlistPlayedFrom) private var playlistPlayedFrom
 
     private var isCurrent: Bool { player.currentSong?.id == song.id }
     /// Offline, a song that isn't downloaded shows greyed out and doesn't play (D52).
@@ -42,6 +47,7 @@ struct SongRow: View {
             } else {
                 player.playSong(song, playlist: list, startIndex: index)
             }
+            if onPlay == nil, let playlistPlayedFrom { PlaylistPlays.record(playlistPlayedFrom, profile: account.active) }
         } label: {
             HStack(spacing: 16) {
                 leading
@@ -124,6 +130,7 @@ struct PlayShuffleRow: View {
     @Environment(PlayerModel.self) private var player
     @Environment(AccountModel.self) private var account
     @Environment(DownloadModel.self) private var downloads
+    @Environment(\.playlistPlayedFrom) private var playlistPlayedFrom
 
     /// Offline, only the downloaded songs.
     private var playable: [Song] {
@@ -133,11 +140,22 @@ struct PlayShuffleRow: View {
     var body: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
-                capsule(playTitle, icon: "play.fill") { player.playInOrder(playable) }
-                capsule("Shuffle", icon: "shuffle") { player.playShuffled(playable) }
+                capsule(playTitle, icon: "play.fill") {
+                    player.playInOrder(playable)
+                    notePlay()
+                }
+                capsule("Shuffle", icon: "shuffle") {
+                    player.playShuffled(playable)
+                    notePlay()
+                }
             }
         }
         .disabled(playable.isEmpty && !songs.isEmpty)
+    }
+
+    /// On a playlist's page, a play of it (D385).
+    private func notePlay() {
+        if let playlistPlayedFrom, !playable.isEmpty { PlaylistPlays.record(playlistPlayedFrom, profile: account.active) }
     }
 
     private func capsule(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
@@ -281,7 +299,7 @@ struct AlbumPoster: View {
     }
 }
 
-/// The filter field's slide (C104, D279 (4), the owner: "the filter slides closed, the way it opens in reverse").
+/// The filter field's slide (C104, D279 (4): the filter slides closed, the way it opens in reverse).
 /// The field came and went in one frame, the rows under it jumping by its height (filmed on an iPhone 17 Pro: closing,
 /// one frame with its room empty, then one with rows drawn over the cover). Now its room opens and closes under the
 /// Play and Shuffle row in the app's spring, the field sliding out from under that row and back, the rows moving with

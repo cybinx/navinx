@@ -1,3 +1,4 @@
+@testable import AppCore
 import DeviceIdentity
 import Foundation
 import Security
@@ -452,6 +453,52 @@ private final class GatedEnroll: EnrollAPI, @unchecked Sendable {
 /// change what the newer one, or its approval screens, present.
 @MainActor
 struct LoginCheckSessionTests {
+    /// N109: http is never offered for a name known to take knocks (nothing there may go over TCP).
+    @Test func aKnockedNameIsNeverOfferedHTTP() throws {
+        let defaults = UserDefaults(suiteName: "LoginCheckSessionTests.\(UUID().uuidString)")!
+        let knocks = KnockDescriptors(defaults: defaults)
+        let origin = try #require(DeviceOrigin(URL(string: "https://knock.example")!))
+        knocks.learn(fromDNS: try #require(KnockDescriptor(txt: "v=1 ports=443 key=" + Data(repeating: 7, count: 32).base64EncodedString())), origin: origin)
+        let services = DeviceServices(
+            api: { _ in GatedEnroll() }, keys: Keys(), records: DeviceRecords(defaults: defaults), certificates: nil,
+            device: DeviceDescription(model: "iPhone18,1", system: "iOS 27.2", app: "1.0 (1)"), deviceName: "iPhone",
+            attesting: nil, knocks: knocks
+        )
+        let model = AccountModel(store: ProfileStore(defaults: defaults, secrets: InMemorySecretStore()), transport: SwitchTransport(up: []), devices: services)
+        let failure = SignInFailure.message(for: SubsonicError.cannotConnect)
+        #expect(model.plainHTTPChoice(tried: "https://knock.example/sub", message: failure) == nil)
+        #expect(model.plainHTTPChoice(tried: "https://music.example", message: failure) == "http://music.example")
+    }
+
+    /// N109: choosing http takes away the failure showing, and no later one, whatever starts it.
+    @Test func aFailureAfterADismissedOneShows() async {
+        let defaults = UserDefaults(suiteName: "LoginCheckSessionTests.\(UUID().uuidString)")!
+        // A saved server whose password isn't on this device.
+        let saved = ServerProfile(serverURL: "https://saved.example", username: "u")
+        ProfileStore(defaults: defaults, secrets: InMemorySecretStore()).save(saved, password: "p")
+        let model = AccountModel(store: ProfileStore(defaults: defaults, secrets: InMemorySecretStore()), transport: SwitchTransport(up: []), verifyAttempts: 1)
+        let failure = await model.login(serverURL: "nas:4533", username: "u", password: "p")
+        #expect(failure != nil && model.error == failure)
+        model.dismissError()
+        #expect(model.error == nil)
+        // A saved server's chip.
+        await model.switchTo(saved)
+        #expect(model.state == .error && model.error == AccountModel.passwordMissingMessage)
+        // Connect again, failing with the very same message.
+        model.dismissError()
+        #expect(await model.login(serverURL: "nas:4533", username: "u", password: "p") == failure)
+        #expect(model.state == .error && model.error == failure)
+    }
+
+    /// N109: what is saved is the full address, the home-network one too (http there, as always).
+    @Test func bareAddressesAreSavedInFull() async {
+        let defaults = UserDefaults(suiteName: "LoginCheckSessionTests.\(UUID().uuidString)")!
+        let model = AccountModel(store: ProfileStore(defaults: defaults, secrets: InMemorySecretStore()), transport: SwitchTransport(up: ["music.example"]), verifyAttempts: 1)
+        await model.login(serverURL: "music.example/sub", homeNetworkURL: "lan.example:4533", username: "u", password: "p")
+        #expect(model.active?.serverURL == "https://music.example/sub")
+        #expect(model.active?.homeNetworkURL == "http://lan.example:4533")
+    }
+
     @Test func anOvertakenSignInCantChangeTheNewerChecksSessions() async throws {
         let defaults = UserDefaults(suiteName: "LoginCheckSessionTests.\(UUID().uuidString)")!
         let keys = Keys()

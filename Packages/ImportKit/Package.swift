@@ -7,7 +7,7 @@ import PackageDescription
 // the phone. It depends on no other package.
 let package = Package(
     name: "ImportKit",
-    platforms: [.iOS("26.1")],
+    platforms: [.iOS("26.1"), .macOS("26.0")],
     products: [
         .library(name: "ImportKit", targets: ["ImportKit"]),
     ],

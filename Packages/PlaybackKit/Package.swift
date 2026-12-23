@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "PlaybackKit",
-    platforms: [.iOS("26.1")],
+    platforms: [.iOS("26.1"), .macOS("26.0")],
     products: [
         .library(name: "PlaybackKit", targets: ["PlaybackKit"]),
     ],
@@ -13,6 +13,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "PlaybackKit", dependencies: ["SubsonicKit", "DeviceIdentity"]),
-        .testTarget(name: "PlaybackKitTests", dependencies: ["PlaybackKit"]),
+        .testTarget(name: "PlaybackKitTests", dependencies: ["PlaybackKit"], resources: [.copy("Fixtures")]),
     ]
 )

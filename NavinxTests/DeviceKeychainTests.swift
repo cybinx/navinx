@@ -1,3 +1,4 @@
+@testable import AppCore
 import CryptoKit
 import DeviceIdentity
 import Foundation

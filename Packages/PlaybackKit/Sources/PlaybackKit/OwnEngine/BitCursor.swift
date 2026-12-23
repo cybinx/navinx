@@ -43,6 +43,15 @@ struct BitCursor {
         return Int32(bitPattern: value &<< shift) &>> Int32(shift)
     }
 
+    /// 0...33 bits, as a two's-complement number of that width (N91: a 32-bit FLAC's side channel carries 33).
+    @inline(__always) mutating func readWide(_ bits: Int) -> Int64 {
+        guard bits > 32 else { return Int64(readSigned(bits)) }
+        let high = UInt64(read(bits - 32))
+        let low = UInt64(read(32))
+        let shift = UInt64(64 - bits)
+        return Int64(bitPattern: ((high << 32) | low) &<< shift) &>> Int64(shift)
+    }
+
     /// The number of zero bits before the next one bit.
     @inline(__always) mutating func unary() -> Int {
         var zeros = 0

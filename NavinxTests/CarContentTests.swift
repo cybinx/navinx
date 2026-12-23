@@ -1,3 +1,4 @@
+@testable import AppCore
 import Foundation
 import SharedKit
 import SubsonicKit
@@ -50,6 +51,18 @@ struct CarContentTests {
         #expect(page.rows[3].action == .open(.artists(letter: nil)))
         #expect(page.rows[4].action == .open(.playlist(id: "new")))
         #expect(page.rows[4].subtitle == "Playlist • 3 songs")
+    }
+
+    @Test func theCarsPlaylistsFollowThePhonesSortAndPlays() {
+        let lists = [playlist("old", changed: 10), playlist("new", changed: 20), playlist("played", changed: 5)]
+        let played = CarPlaylistOrder(sort: .recentlyPlayed, plays: ["played": Date(timeIntervalSince1970: 1)])
+        #expect(CarContentPages.playlists(lists, order: played, limits: roomy).rows.map(\.title)
+            == ["Playlist played", "Playlist new", "Playlist old"])
+        #expect(CarContentPages.library(playlists: lists, downloadedCount: 0, order: played, limits: roomy).rows.suffix(3).map(\.title)
+            == ["Playlist played", "Playlist new", "Playlist old"])
+        let alphabetical = CarPlaylistOrder(sort: .alphabetical, plays: played.plays)
+        #expect(CarContentPages.playlists(lists, order: alphabetical, limits: roomy).rows.map(\.title)
+            == ["Playlist new", "Playlist old", "Playlist played"])
     }
 
     @Test func libraryCutToTheCarKeepsAlbumsAndArtists() {

@@ -74,6 +74,20 @@ public struct ServerConfig: Sendable, Hashable {
         return scheme + "://" + user + host + path
     }
 
+    /// A server address from a form, in full: one typed without a scheme gets `https://` (N109), never
+    /// `http://`, which only the person can choose. `assumedHTTPS` says it was added. Nil for another
+    /// scheme (`ftp://…`, `http:/…`).
+    public static func typed(_ raw: String) -> (address: String, assumedHTTPS: Bool)? {
+        let address = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = address.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return (address, false) }
+        // Up to the path: a "://" further on is part of it.
+        let start = lower.prefix { $0 != "?" && $0 != "#" }
+        if let separator = start.range(of: "://"), !start[..<separator.lowerBound].contains("/") { return nil }
+        if lower.hasPrefix("http:/") || lower.hasPrefix("https:/") { return nil }
+        return ("https://" + address, true)
+    }
+
     /// True when the address has a user (and password) before the host, `https://me:pw@host`. A new
     /// sign-in refuses it: the username and password have their own fields, and in the address they'd
     /// be stored and shown with it. Up to the first `/`, so a `#` or `?` in that password still counts.

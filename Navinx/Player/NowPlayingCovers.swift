@@ -1,3 +1,4 @@
+import AppCore
 import SubsonicKit
 import SwiftUI
 import UIKit

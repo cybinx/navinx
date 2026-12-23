@@ -1,4 +1,6 @@
+import AppCore
 import CarPlay
+import os
 import SharedKit
 import UIKit
 
@@ -11,7 +13,7 @@ import UIKit
 /// - A row that opens pushes its page once it is loaded (the car spins on the row until then); a row that
 ///   plays plays, then shows Now Playing; an answer that can't play is an alert with one "OK".
 /// - Changes fill the pages on screen again in place, so the driver's place is kept; only a change of what
-///   the root shows (tabs or a line) builds it again.
+///   the root shows (tabs or a line) builds it again. A new song only moves the playing marks (N109).
 /// - Now Playing: shuffle, the heart, repeat; Up Next opens the queue.
 final class CarScreens: NSObject {
     private let interface: CPInterfaceController
@@ -21,6 +23,9 @@ final class CarScreens: NSObject {
     /// The pages on screen: the tabs' and the ones pushed on them (pruned to the car's stack).
     private var pages: [ShownPage] = []
     private var listening: Task<Void, Never>?
+    private var arrivals: Task<Void, Never>?
+    /// The song the marks were last moved to.
+    private var markedSongID: String?
     private var covers: [CarCover: UIImage] = [:]
     private var coverLoads: [CarCover: Task<UIImage?, Never>] = [:]
 
@@ -31,6 +36,9 @@ final class CarScreens: NSObject {
         let limits: CarLimits
         let isTab: Bool
         var filling: Task<Void, Never>?
+        /// What it shows, and its songs' rows as the car has them, for the playing mark.
+        var page: CarPage?
+        var songItems: [(row: CarRow, item: CPListItem)] = []
 
         init(template: CPListTemplate, destination: CarDestination, limits: CarLimits, isTab: Bool) {
             self.template = template
@@ -51,6 +59,7 @@ final class CarScreens: NSObject {
     // MARK: - Connect and disconnect
 
     func start() {
+        markedSongID = content.currentSongID
         setUpNowPlaying()
         buildRoot()
         let changes = content.changes()
@@ -59,11 +68,19 @@ final class CarScreens: NSObject {
                 self?.handle(change)
             }
         }
+        // A cover that came after the server's stand-in is loaded the next time a row shows it (N110).
+        arrivals = Task { [weak self] in
+            for await id in NotificationCenter.default.notifications(named: CoverArrivals.notification).map({ $0.object as? String }) {
+                self?.covers = self?.covers.filter { $0.key.id != id } ?? [:]
+            }
+        }
     }
 
     func stop() {
         listening?.cancel()
         listening = nil
+        arrivals?.cancel()
+        arrivals = nil
         for page in pages { page.filling?.cancel() }
         pages = []
         for load in coverLoads.values { load.cancel() }
@@ -118,26 +135,38 @@ final class CarScreens: NSObject {
         case .state:
             // Ready to ready (online to offline and back): the same tabs, filled again in place.
             if root == .tabs, CarScreenRules.root(for: content.state) == .tabs {
-                refill { _ in true }
+                refill(on: change)
             } else {
                 buildRoot()
             }
             updateNowPlayingButtons()
         case .library:
-            refill { _ in true }
+            refill(on: change)
             // Online or offline: whether the playing song's album can still be opened.
             updateAlbumLine()
         case .queue:
-            refill { $0.destination == .queue }
+            refill(on: change)
         case .song:
-            refill { _ in true }
+            let songID = content.currentSongID
+            let songMoved = songID != markedSongID
+            markedSongID = songID
+            refill(on: change, songMoved: songMoved)
+            for page in pages { moveMarks(on: page) }
             updateNowPlayingButtons()
         }
     }
 
-    private func refill(_ which: (ShownPage) -> Bool) {
+    private func refill(on change: CarChange, songMoved: Bool = false) {
         prunePages()
-        for page in pages where which(page) { fill(page) }
+        for page in pages where CarScreenRules.refills(page.destination, on: change, songMoved: songMoved, shown: page.page) { fill(page) }
+    }
+
+    /// The playing mark on the rows already there: nothing is asked for.
+    private func moveMarks(on page: ShownPage) {
+        for (row, item) in page.songItems {
+            let isPlaying = CarScreenRules.isPlaying(row, currentSongID: content.currentSongID)
+            if item.isPlaying != isPlaying { item.isPlaying = isPlaying }
+        }
     }
 
     /// Pushed pages the driver has gone back from are let go.
@@ -157,7 +186,7 @@ final class CarScreens: NSObject {
         page.filling = Task { [weak self, weak page] in
             guard let self, let page else { return }
             let content = await self.content.page(page.destination, limits: page.limits)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, CarScreenRules.replaces(page.page, with: content) else { return }
             self.show(content, in: page)
         }
     }
@@ -166,10 +195,14 @@ final class CarScreens: NSObject {
         let page = CarScreenRules.cut(page, to: shown.limits)
         shown.template.emptyViewTitleVariants = CarScreenRules.emptyLine(of: page).map { [$0] } ?? []
         shown.template.showsSpinnerWhileEmpty = false
+        shown.page = page
+        shown.songItems = []
         shown.template.updateSections(page.sections.map { section in
             CPListSection(items: section.rows.map { item(for: $0, in: shown) }, header: section.title,
                           sectionIndexTitle: nil)
         })
+        // The song may have changed while the page was on its way.
+        moveMarks(on: shown)
     }
 
     private func item(for row: CarRow, in page: ShownPage) -> CPListItem {
@@ -183,6 +216,7 @@ final class CarScreens: NSObject {
                               accessoryType: marks.disclosure ? .disclosureIndicator : .none)
         item.isPlaying = marks.playing
         item.isEnabled = marks.enabled
+        if row.songID != nil { page.songItems.append((row, item)) }
         let limits = page.limits
         item.handler = { [weak self] _, completion in
             guard let self else { return completion() }
@@ -252,6 +286,7 @@ final class CarScreens: NSObject {
         do {
             try await content.perform(command)
         } catch {
+            carLog.error("car: a row couldn't play (\(String(describing: error), privacy: .public))")
             await showAlert(error)
             return
         }

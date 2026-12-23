@@ -1,3 +1,4 @@
+@testable import AppCore
 import Foundation
 import SubsonicKit
 import Testing
@@ -405,7 +406,7 @@ struct LibraryEntriesTests {
     }
 
     @Test func theSortsAreThoseThatApplyToPlaylists() {
-        #expect(LibrarySort.allCases.map(\.title) == ["Recents", "Recently added", "Alphabetical", "Creator"])
+        #expect(LibrarySort.allCases.map(\.title) == ["Recently played", "Recents", "Recently added", "Alphabetical", "Creator"])
     }
 
     private func date(_ day: Double) -> Date { Date(timeIntervalSince1970: day * 86400) }
@@ -435,6 +436,68 @@ struct LibraryEntriesTests {
 
     @Test func recentsPutTheLatestChangedFirstAndUndatedLast() {
         #expect(sortedIDs(.recents) == ["playlist-p3", "playlist-p1", "playlist-P0", "playlist-p2"])
+    }
+
+    @Test func recentlyPlayedPutsThePlayedFirstThenTheRestAsRecents() {
+        var source = dated
+        // p2 (never changed) and P0 played; p3 and p1 never: after them, by last changed.
+        source.plays = ["p2": date(20), "P0": date(30)]
+        let all = LibraryEntries.build(sort: .recentlyPlayed, source: source).map(\.id)
+        #expect(all == ["heartedSongs", "offlineSongs", "playlist-P0", "playlist-p2", "playlist-p3", "playlist-p1"])
+        // With no plays it is Recents' order.
+        #expect(sortedIDs(.recentlyPlayed) == sortedIDs(.recents))
+        // A play of a playlist no longer listed changes nothing.
+        source.plays = ["gone": date(40)]
+        #expect(Array(LibraryEntries.build(sort: .recentlyPlayed, source: source).map(\.id).dropFirst(2)) == sortedIDs(.recents))
+    }
+
+    @Test func recentlyPlayedTiesKeepRecentsOrder() {
+        var source = dated
+        source.plays = ["p1": date(7), "p3": date(7), "p2": date(7)]
+        let all = Array(LibraryEntries.build(sort: .recentlyPlayed, source: source).map(\.id).dropFirst(2))
+        #expect(all == ["playlist-p3", "playlist-p1", "playlist-p2", "playlist-P0"])
+    }
+
+    @Test func theSortIsKeptAndRecentlyPlayedByDefault() throws {
+        let defaults = try #require(UserDefaults(suiteName: "LibrarySortTests"))
+        defaults.removePersistentDomain(forName: "LibrarySortTests")
+        defer { defaults.removePersistentDomain(forName: "LibrarySortTests") }
+        #expect(LibrarySort.stored(in: defaults) == .recentlyPlayed)
+        defaults.set(LibrarySort.alphabetical.rawValue, forKey: LibrarySort.storageKey)
+        #expect(LibrarySort.stored(in: defaults) == .alphabetical)
+        // Something unknown (a later version's sort) falls back to the default.
+        defaults.set("someday", forKey: LibrarySort.storageKey)
+        #expect(LibrarySort.stored(in: defaults) == .recentlyPlayed)
+        // The saved names never change.
+        #expect(LibrarySort.allCases.map(\.rawValue) == ["recentlyPlayed", "recents", "latestAdditions", "alphabetical", "creator"])
+    }
+
+    @Test func playsAreKeptPerAccount() throws {
+        let defaults = try #require(UserDefaults(suiteName: "PlaylistPlaysTests"))
+        defaults.removePersistentDomain(forName: "PlaylistPlaysTests")
+        defer { defaults.removePersistentDomain(forName: "PlaylistPlaysTests") }
+        PlaylistPlays.record("p1", account: "a", at: date(1), defaults: defaults)
+        PlaylistPlays.record("p2", account: "a", at: date(2), defaults: defaults)
+        PlaylistPlays.record("p1", account: "a", at: date(3), defaults: defaults)
+        PlaylistPlays.record("p9", account: "b", at: date(4), defaults: defaults)
+        PlaylistPlays.record("p8", account: nil, at: date(5), defaults: defaults)
+        // Read back as a new launch would: from the defaults alone.
+        #expect(PlaylistPlays.dates(account: "a", defaults: defaults) == ["p1": date(3), "p2": date(2)])
+        #expect(PlaylistPlays.dates(account: "b", defaults: defaults) == ["p9": date(4)])
+        #expect(PlaylistPlays.dates(account: nil, defaults: defaults).isEmpty)
+    }
+
+    @Test func playsKeepTheLatestUpToTheLimit() throws {
+        let defaults = try #require(UserDefaults(suiteName: "PlaylistPlaysLimit"))
+        defaults.removePersistentDomain(forName: "PlaylistPlaysLimit")
+        defer { defaults.removePersistentDomain(forName: "PlaylistPlaysLimit") }
+        for day in 0...PlaylistPlays.limit {
+            PlaylistPlays.record("p\(day)", account: "a", at: date(Double(day)), defaults: defaults)
+        }
+        let kept = PlaylistPlays.dates(account: "a", defaults: defaults)
+        #expect(kept.count == PlaylistPlays.limit)
+        #expect(kept["p0"] == nil)
+        #expect(kept["p\(PlaylistPlays.limit)"] != nil)
     }
 
     @Test func latestAdditionsIsNewestFirstWithUndatedLast() {

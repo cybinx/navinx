@@ -587,6 +587,46 @@ import SubsonicKit
         #expect(!rig.player.isPlaying && !rig.engine.hasItem && rig.player.position == 0)
     }
 
+    // MARK: The Mac's queue edits (M5)
+
+    @Test func removingSeveralKeepsTheCurrentSongPlaying() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("b"), playlist: songs("a", "b", "c", "d", "e"))
+        rig.player.dropFromQueue(at: IndexSet([0, 2, 4]))
+        #expect(rig.player.queue.map(\.id) == ["b", "d"])
+        #expect(rig.player.currentIndex == 0 && rig.player.currentSong?.id == "b")
+        #expect(rig.engine.nextSongID == "d")
+        #expect(rig.engine.loadedSongIDs == ["b"])
+    }
+
+    @Test func removingSeveralWithTheCurrentPlaysTheFirstKeptAfterIt() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("b"), playlist: songs("a", "b", "c", "d"))
+        rig.player.dropFromQueue(at: IndexSet([1, 2]))
+        #expect(rig.player.queue.map(\.id) == ["a", "d"])
+        #expect(rig.player.currentSong?.id == "d" && rig.player.isPlaying)
+        #expect(rig.engine.loadedSongIDs == ["b", "d"])
+    }
+
+    @Test func removingEverySongIsAClear() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("a"), playlist: songs("a", "b"))
+        rig.player.dropFromQueue(at: IndexSet([0, 1, 7]))
+        #expect(rig.player.queue.map(\.id) == ["a"])
+        #expect(!rig.player.isPlaying && !rig.engine.hasItem)
+    }
+
+    @Test func clearingPlayingNextKeepsTheCurrentAndThePlayed() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("b"), playlist: songs("a", "b", "c", "d"))
+        rig.player.clearUpcoming()
+        #expect(rig.player.queue.map(\.id) == ["a", "b"])
+        #expect(rig.player.currentSong?.id == "b" && rig.player.isPlaying)
+        #expect(rig.engine.nextSongID == nil)
+        rig.player.clearUpcoming()
+        #expect(rig.player.queue.map(\.id) == ["a", "b"])
+    }
+
     @Test func reorderingCanChangeWhatsNext() throws {
         let rig = try Rig()
         rig.player.playSong(song("a"), playlist: songs("a", "b", "c"))
@@ -676,6 +716,23 @@ import SubsonicKit
         #expect(rig.engine.volume == 1)
         #expect(rig.player.volume == 1)
     }
+
+    /// N95: a change of ReplayGain's settings tells the engine the current and next songs' new gains.
+    @Test func aReplayGainChangeTellsTheEngineBothGains() throws {
+        let rig = try Rig()
+        var quiet = song("a")
+        quiet.replayGain = ReplayGain(trackGain: -20)
+        var other = song("b")
+        other.replayGain = ReplayGain(trackGain: -6)
+        rig.player.playSong(quiet, playlist: [quiet, other])
+        #expect(rig.engine.volume == 1)
+        rig.defaults.set(1, forKey: "replay_gain_mode")
+        rig.player.reapplyReplayGain()
+        let told = try #require(rig.engine.songGains.last)
+        #expect(abs(told.current - 0.1) < 0.001)
+        #expect(abs((told.next ?? 0) - 0.501) < 0.001)
+        #expect(abs(rig.engine.volume - 0.1) < 0.001)
+    }
 }
 
 @MainActor
@@ -757,6 +814,33 @@ import SubsonicKit
         #expect(rig.player.currentSong?.id == "a" && !rig.engine.hasItem)
         rig.player.handleInterruptionEnded(shouldResume: true)
         #expect(!rig.player.isPlaying && !rig.engine.hasItem)
+    }
+
+    /// N103: Siri often never says the interruption ended: it stays paused, and any Play (the lock screen, the car,
+    /// Siri's "play") goes on, the engine told first that what it had enqueued may be gone.
+    @Test func anInterruptionWithNoEndStaysPausedAndPlayGoesOn() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("a"))
+        rig.player.handleInterruptionBegan()
+        #expect(!rig.player.isPlaying && !rig.engine.isPlaying)
+        #expect(rig.engine.disturbances.count == 1)
+        rig.player.play()
+        #expect(rig.player.isPlaying && rig.engine.isPlaying)
+    }
+
+    /// N103: the engine hears of every interruption and route change, playing or not; an output going away pauses.
+    @Test func theEngineHearsOfInterruptionsAndRouteChanges() throws {
+        let rig = try Rig()
+        rig.player.playSong(song("a"))
+        rig.player.pause()
+        rig.player.handleInterruptionBegan()
+        rig.player.handleInterruptionEnded(shouldResume: true)
+        #expect(!rig.player.isPlaying)
+        rig.player.handleRouteChanged("route changed: override")
+        rig.player.play()
+        rig.player.handleOutputLost()
+        #expect(!rig.player.isPlaying && !rig.engine.isPlaying)
+        #expect(rig.engine.disturbances == ["an interruption began", "route changed: override", "the output went away"])
     }
 
     /// Both the old and the new notifications can arrive for one interruption.

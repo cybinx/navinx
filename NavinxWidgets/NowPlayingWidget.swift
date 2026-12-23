@@ -9,7 +9,7 @@ struct NowPlayingWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetKind.nowPlaying, provider: SnapshotProvider()) { entry in
             NowPlayingView(content: WidgetContent.nowPlaying(entry.snapshot))
-                .containerBackground(for: .widget) { Color(.systemBackground) }
+                .containerBackground(for: .widget) { Color.widgetBackdrop }
         }
         .configurationDisplayName("Now Playing")
         .description("See what's playing in Navinx, and play, pause or skip.")

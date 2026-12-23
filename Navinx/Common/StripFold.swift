@@ -1,9 +1,9 @@
 import SwiftUI
 import UIKit
 
-// The page's buttons in the Duo's strip while the mini-player is folded (C86, D267, the owner's: "have the ⋯ menu
-// merge into Search when scrolling and moving the circle into position; expands at the top just like the
-// miniplayer").
+// The page's buttons in the Duo's strip while the mini-player is folded (C86, D267: the ⋯ menu
+// merges into Search when scrolling and the circle moves into position; it expands at the top just like the
+// mini-player).
 //
 // On the cover display, upright, the page's toolbar buttons stack down the strip under Back, and the folded
 // circle stands above the rail: a group of four (the album page's Search, ⋯, the heart, Download) runs under
@@ -287,8 +287,8 @@ private final class StripSpread: NSObject {
     }
 }
 
-/// The hold on the folded Search (C87, the owner: "you should be able to HOLD the search button to bring them
-/// back"): a long press recognised on the window, taking only touches on the strip's folded button while
+/// The hold on the folded Search (C87: holding the Search button brings them
+/// back): a long press recognised on the window, taking only touches on the strip's folded button while
 /// `DuoChrome.holdsSearch`. A quick tap is the button's own (the filter); once the hold is recognised the
 /// button's touch is cancelled, so the filter doesn't open. VoiceOver's "Show Buttons" is untouched.
 @MainActor

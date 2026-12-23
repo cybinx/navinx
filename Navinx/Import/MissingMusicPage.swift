@@ -1,3 +1,4 @@
+import AppCore
 import ImportKit
 import SwiftUI
 
@@ -10,7 +11,7 @@ struct MissingMusicPage: View {
     @State private var missing = MissingMusicModel()
     @State private var checking = false
     @State private var confirmingRemoveAll = false
-    /// Check Again by itself: what it found (N84, D332).
+    /// Check Again by itself: what it found (N84, D352).
     @State private var autoNote = MissingAutoChecker.foundNothingNote
 
     var body: some View {
@@ -22,7 +23,7 @@ struct MissingMusicPage: View {
                 Text(summary)
                     .importNote()
                     .accessibilityIdentifier("missingSummary")
-                // N84 (D332): Check Again by itself, quietly.
+                // N84 (D352): Check Again by itself, quietly.
                 if !missing.list.isEmpty {
                     Text(autoNote)
                         .font(.system(size: 13))
@@ -125,104 +126,6 @@ struct MissingMusicPage: View {
         let list = ImportWords.join(things)
         let isOne = counts.songs + counts.albums + counts.artists == 1
         return "\(list.prefix(1).uppercased() + list.dropFirst()) \(isOne ? "isn't" : "aren't") on your server yet. Navinx remembers \(isOne ? "it" : "them") here, on this iPhone."
-    }
-}
-
-/// The list's rows: one per song, album or artist (however many places it belongs to), by artist.
-enum MissingRows {
-    struct Row: Identifiable {
-        let id: String
-        let title: String
-        let subtitle: String
-        let entryIDs: [UUID]
-    }
-
-    struct Section {
-        let artist: String
-        let rows: [Row]
-    }
-
-    static func sections(_ list: MissingList) -> [Section] {
-        struct Gathered {
-            var artist: String
-            var title: String
-            var album: String?
-            var kind: MissingGroup.Kind
-            var belongs: [String] = []
-            var entryIDs: [UUID] = []
-        }
-        var gathered: [String: Gathered] = [:]
-        var order: [String] = []
-        for group in list.groups {
-            let belongs = group.kind == .playlist ? group.name : groupTitle(group)
-            for entry in group.missing {
-                let kind: MissingGroup.Kind = group.kind == .playlist ? .savedSongs : group.kind
-                let artist = group.kind == .artists ? entry.title : entry.artist
-                let key = "\(kind.rawValue)\u{0}\(artist.lowercased())\u{0}\(entry.title.lowercased())\u{0}\((entry.album ?? "").lowercased())"
-                if gathered[key] == nil {
-                    gathered[key] = Gathered(artist: artist, title: entry.title, album: entry.album, kind: kind)
-                    order.append(key)
-                }
-                if !(gathered[key]!.belongs.contains(belongs)) { gathered[key]!.belongs.append(belongs) }
-                gathered[key]!.entryIDs.append(entry.id)
-            }
-        }
-        let byArtist = Dictionary(grouping: order.compactMap { key in gathered[key].map { (key, $0) } }) { item in
-            item.1.artist.isEmpty ? "Unknown Artist" : item.1.artist
-        }
-        return byArtist.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { artist in
-            let rows = byArtist[artist]!.sorted { first, second in
-                let a = (first.1.album ?? "", first.1.title), b = (second.1.album ?? "", second.1.title)
-                if a.0 != b.0 { return a.0.localizedStandardCompare(b.0) == .orderedAscending }
-                return a.1.localizedStandardCompare(b.1) == .orderedAscending
-            }.map { key, item in
-                let what: String
-                switch item.kind {
-                case .albums: what = "Album"
-                case .artists: what = "Artist"
-                case .playlist, .savedSongs: what = item.album ?? ""
-                }
-                let subtitle = [what, "In " + ImportWords.join(item.belongs)].filter { !$0.isEmpty }.joined(separator: " · ")
-                return Row(id: key, title: item.kind == .artists ? "All of their music" : item.title, subtitle: subtitle, entryIDs: item.entryIDs)
-            }
-            return Section(artist: artist, rows: rows)
-        }
-    }
-
-    /// The distinct songs, albums and artists still missing.
-    static func counts(_ list: MissingList) -> (songs: Int, albums: Int, artists: Int) {
-        var songs = Set<String>(), albums = Set<String>(), artists = Set<String>()
-        for group in list.groups {
-            for entry in group.missing {
-                let key = "\(entry.artist.lowercased())\u{0}\(entry.title.lowercased())\u{0}\((entry.album ?? "").lowercased())"
-                switch group.kind {
-                case .playlist, .savedSongs: songs.insert(key)
-                case .albums: albums.insert(key)
-                case .artists: artists.insert(key)
-                }
-            }
-        }
-        return (songs.count, albums.count, artists.count)
-    }
-
-    static func groupTitle(_ group: MissingGroup) -> String {
-        switch group.kind {
-        case .playlist: group.name
-        case .savedSongs: ImportReview.likedTitle(group.source)
-        case .albums: "Albums"
-        case .artists: "Artists"
-        }
-    }
-}
-
-enum ImportWords {
-    /// "a", "a and b", "a, b and c".
-    static func join(_ items: [String]) -> String {
-        switch items.count {
-        case 0: ""
-        case 1: items[0]
-        default: items.dropLast().joined(separator: ", ") + " and " + items.last!
-        }
     }
 }
 

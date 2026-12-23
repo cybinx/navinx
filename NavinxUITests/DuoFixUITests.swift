@@ -324,7 +324,7 @@ final class DuoFixUITests: XCTestCase {
         syncEnd()
     }
 
-    /// C109 (the owner on 1.1.1 (9): "in Split View the right side buttons don't work"): the player's own controls
+    /// C109 (1.1.1 (9): in split view the right side's buttons didn't work): the player's own controls
     /// beside the app, each tapped (never dragged) and its effect checked, at rest and after the app was left and come
     /// back to.
     @MainActor

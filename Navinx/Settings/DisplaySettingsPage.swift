@@ -1,3 +1,4 @@
+import AppCore
 import SwiftUI
 
 /// Flutter `SettingsDisplayTab`: the theme and accent, the app icon (C52, D186; not in Flutter), star ratings (C22) and the live lyric under

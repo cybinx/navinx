@@ -48,24 +48,93 @@ struct PreloadAllowance: Sendable, Equatable {
     }
 }
 
+/// How a song's head is fetched (N96): its first request, then (from what that shows) the rest of its header,
+/// the audio past it and an M4A's tail (`HeadSize.rest`).
+struct HeadPlan: Equatable, Sendable {
+    /// The first request's bytes, from the song's first.
+    var first: Int64
+    /// The audio the head should hold past where the audio starts.
+    var audio: Int64
+    /// What the server's listing says the song is; nil: the first request alone (N89's head).
+    var container: AudioContainer?
+}
+
 /// How many bytes a song's head takes (N89): its bit rate for that many seconds, plus room for the file's
 /// header and embedded cover art (about half of a 5 s head in the library measured), capped for hi-res.
+/// N96: every untouched format. PCM's rate is its sample rate × channels × bytes a sample where the listing
+/// gives them. After the first request the head is made to reach the audio's start plus that many seconds where
+/// the header was longer than the room (an MP3's or FLAC's cover skipped, an M4A's front `moov` kept whole), and an
+/// M4A with its `moov` at the end keeps its tail.
 enum HeadSize {
     static let headerRoom: Int64 = 512 << 10
+    /// WAV, AIFF, CAF and raw AAC: a small header, unless their first bytes show otherwise.
+    static let smallHeaderRoom: Int64 = 64 << 10
     static let cap: Int64 = (5 << 20) / 2
     /// When the song says nothing of its rate: about a CD-quality FLAC's.
     static let usualKbps = 1_000
+    /// The furthest a head reaches from the song's start to hold the whole of a header that's read through
+    /// (an M4A's front `moov` and its padding, a PCM file's chunks).
+    static let reachLimit: Int64 = 4 << 20
+    /// The largest M4A tail kept (the `moov` with its cover; 130–564 KB in the library measured, N96).
+    static let tailLimit: Int64 = 2 << 20
+    /// What's kept of the start before a skipped cover (an MP3's tag headers are all that's read there).
+    static let skippedStartKept: Int64 = 16 << 10
 
     /// Nil when the song is no bigger than its head would be: that's the whole song, not a head.
-    static func bytes(for song: Song, seconds: Double) -> Int64? {
-        var kbps = song.bitRate ?? 0
-        if kbps <= 0, let size = song.size, let duration = song.duration, size > 0, duration > 0 {
-            kbps = Int(Int64(size) * 8 / 1000 / Int64(duration))
+    static func plan(for song: Song, seconds: Double) -> HeadPlan? {
+        let container = AudioContainer.named(suffix: song.suffix, contentType: song.contentType)
+        var audio: Int64
+        if [.wave, .aiff, .caf].contains(container), let rate = song.samplingRate, let channels = song.channelCount,
+           let bits = song.bitDepth, rate > 0, channels > 0, bits > 0 {
+            audio = Int64(Double(rate * channels * ((bits + 7) / 8)) * seconds)
+        } else {
+            var kbps = song.bitRate ?? 0
+            if kbps <= 0, let size = song.size, let duration = song.duration, size > 0, duration > 0 {
+                kbps = Int(Int64(size) * 8 / 1000 / Int64(duration))
+            }
+            if kbps <= 0 { kbps = usualKbps }
+            audio = Int64(Double(kbps) * 1000 / 8 * seconds)
         }
-        if kbps <= 0 { kbps = usualKbps }
-        let bytes = min(Int64(Double(kbps) * 1000 / 8 * seconds) + headerRoom, cap)
-        if let size = song.size, size > 0, Int64(size) <= bytes { return nil }
-        return bytes
+        let room = [.wave, .aiff, .caf, .adts].contains(container) ? smallHeaderRoom : headerRoom
+        let first = min(audio + room, cap)
+        audio = min(audio, cap - headerRoom)
+        if let size = song.size, size > 0, Int64(size) <= first { return nil }
+        return HeadPlan(first: first, audio: audio, container: container)
+    }
+
+    /// N89's head size: the first request's.
+    static func bytes(for song: Song, seconds: Double) -> Int64? {
+        plan(for: song, seconds: seconds)?.first
+    }
+
+    /// What else a head needs after its first request brought `start` (N96): how much of `start` to keep, and
+    /// the ranges to fetch, in order. Nil: no head for this song (a fragmented MP4, which the own engine
+    /// doesn't read).
+    static func rest(of plan: HeadPlan, start: Data, total: Int64) -> (keep: Int64, more: [Range<Int64>])? {
+        var keep = Int64(start.count)
+        guard let container = plan.container, keep < total else { return (keep, []) }
+        let found = HeadLayout.read(start, total: total, container: container)
+        if found.isFragmented { return nil }
+        var more: [Range<Int64>] = []
+        if let audio = found.audioStart {
+            let wanted = min(audio + plan.audio, total)
+            if wanted > keep {
+                if found.skipsToAudio, audio > keep {
+                    // The cover between is never read: only the audio is fetched, and the start's tag headers kept.
+                    if container == .mp3 || container == .adts { keep = min(keep, max(found.readBefore, skippedStartKept)) }
+                    more.append(audio..<wanted)
+                } else if wanted <= reachLimit {
+                    more.append(keep..<wanted)
+                }
+            }
+        }
+        if let tail = found.tail, Int64(tail.count) <= tailLimit, tail.lowerBound >= (more.last?.upperBound ?? keep) {
+            more.append(tail)
+        }
+        // A head is never the whole song.
+        let held = more.reduce(keep) { $0 + Int64($1.count) }
+        if held >= total { more.removeAll { $0.upperBound == total } }
+        return (keep, more)
     }
 }
 
@@ -98,13 +167,13 @@ public final class HeadPreloader {
     /// The network now; the app hands in its monitor's. Offline until it does.
     public var network: @MainActor () -> PreloadNetwork = { .offline }
     /// The stream address the own engine would play `song` from; nil for a song it wouldn't stream
-    /// (downloaded, transcoded, not FLAC, crossfade on, no server).
+    /// (downloaded, transcoded, a format it doesn't read, no server).
     var streamURL: @MainActor (Song) -> URL? = { _ in nil }
 
     nonisolated struct Item: Equatable, Sendable {
         var song: Song
         var url: URL
-        var bytes: Int64
+        var plan: HeadPlan
         var place: PreloadPlace
         var unmeteredOnly: Bool
     }
@@ -185,8 +254,8 @@ public final class HeadPreloader {
             for song in allowed where !seen.contains(song.id) && !refused.contains(song.id) {
                 seen.insert(song.id)
                 guard let url = streamURL(song), !hasHead(url),
-                      let bytes = HeadSize.bytes(for: song, seconds: allowance.headSeconds) else { continue }
-                out.append(Item(song: song, url: url, bytes: bytes, place: place, unmeteredOnly: allowance.unmeteredOnly))
+                      let plan = HeadSize.plan(for: song, seconds: allowance.headSeconds) else { continue }
+                out.append(Item(song: song, url: url, plan: plan, place: place, unmeteredOnly: allowance.unmeteredOnly))
             }
         }
         return out
@@ -215,13 +284,14 @@ public final class HeadPreloader {
         let task = Task { [weak self, heads, fetcher] in
             let outcome: HeadFetchOutcome
             do {
-                let head = try await fetcher.fetch(item.url, bytes: item.bytes, unmeteredOnly: item.unmeteredOnly)
+                let head = try await fetcher.fetch(item.url, plan: item.plan, unmeteredOnly: item.unmeteredOnly)
                 // A length other than the library's: the file changed or the server answers otherwise.
                 if let size = item.song.size, size > 0, Int64(size) != head.total {
                     outcome = .refused
                 } else {
                     heads.keep(head, for: item.url)
-                    outcome = .kept
+                    // One the store won't keep (the whole song, say) isn't asked for again.
+                    outcome = heads.has(item.url) ? .kept : .refused
                 }
             } catch let error as HeadFetchError where error == .noRanges {
                 outcome = .noRanges
@@ -251,13 +321,15 @@ enum HeadFetchOutcome {
 enum HeadFetchError: Error, Equatable {
     /// The server or a proxy doesn't answer a byte range with a part and the song's length.
     case noRanges
-    /// Not audio, an HTTP error, or the answer stopped short.
+    /// Not audio, an HTTP error, the answer stopped short, another length between two requests, or a file the own
+    /// engine doesn't read (a fragmented MP4).
     case refused
 }
 
 protocol HeadFetching: Sendable {
-    /// The first `bytes` of the song at `url`, and its whole length.
-    func fetch(_ url: URL, bytes: Int64, unmeteredOnly: Bool) async throws -> SongHeads.Head
+    /// The head of the song at `url` as `plan` says (N96: its first bytes, then what they show it needs), and
+    /// the song's whole length.
+    func fetch(_ url: URL, plan: HeadPlan, unmeteredOnly: Bool) async throws -> SongHeads.Head
 }
 
 /// Fetches a head through the app's own session (`FeedSession`: the device's certificate, HTTP/3 and the
@@ -269,14 +341,37 @@ final class FeedHeadFetcher: HeadFetching {
         self.connections = connections
     }
 
-    func fetch(_ url: URL, bytes: Int64, unmeteredOnly: Bool) async throws -> SongHeads.Head {
-        let job = HeadJob(limit: bytes)
+    func fetch(_ url: URL, plan: HeadPlan, unmeteredOnly: Bool) async throws -> SongHeads.Head {
+        let start = try await fetch(url, 0..<plan.first, unmeteredOnly: unmeteredOnly)
+        guard let rest = HeadSize.rest(of: plan, start: start.bytes, total: start.total) else {
+            // A fragmented MP4 (the only head refused by its bytes): the song is asked as a transcode from now on, so
+            // its start needs no failed open first (N98, D383).
+            TranscodeOnlySongs.shared.note(url)
+            throw HeadFetchError.refused
+        }
+        var parts = [SongHeads.Head.Part(offset: 0, bytes: start.bytes.prefix(Int(rest.keep)))]
+        for range in rest.more {
+            let part = try await fetch(url, range, unmeteredOnly: unmeteredOnly)
+            // The same file both times.
+            guard part.total == start.total else { throw HeadFetchError.refused }
+            if parts[parts.count - 1].end == range.lowerBound {
+                parts[parts.count - 1].bytes.append(part.bytes)
+            } else {
+                parts.append(SongHeads.Head.Part(offset: range.lowerBound, bytes: part.bytes))
+            }
+        }
+        return SongHeads.Head(parts: parts, total: start.total)
+    }
+
+    /// The song's bytes in `range` (fewer only where the song ends first), and its whole length.
+    private func fetch(_ url: URL, _ range: Range<Int64>, unmeteredOnly: Bool) async throws -> (bytes: Data, total: Int64) {
+        let job = HeadJob(offset: range.lowerBound, limit: Int64(range.count))
         let connections = connections
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                StreamFeeder.queue.async {
+                FeedSession.queue.async {
                     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-                    request.setValue("bytes=0-\(bytes - 1)", forHTTPHeaderField: "Range")
+                    request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
                     // Never in Low Data Mode; on Wi-Fi's rule, never over an expensive path either.
                     request.allowsConstrainedNetworkAccess = false
                     if unmeteredOnly { request.allowsExpensiveNetworkAccess = false }
@@ -284,15 +379,16 @@ final class FeedHeadFetcher: HeadFetching {
                 }
             }
         } onCancel: {
-            StreamFeeder.queue.async { job.cancel() }
+            FeedSession.queue.async { job.cancel() }
         }
     }
 }
 
-/// One head's request; its state is touched on the feed's queue only.
+/// One request of a head; its state is touched on the feed's queue only.
 private final class HeadJob: FeedTaskHandler, @unchecked Sendable {
+    let offset: Int64
     let limit: Int64
-    private var continuation: CheckedContinuation<SongHeads.Head, any Error>?
+    private var continuation: CheckedContinuation<(bytes: Data, total: Int64), any Error>?
     private var task: (any FeedTask)?
     private var data = Data()
     private var total: Int64?
@@ -301,11 +397,12 @@ private final class HeadJob: FeedTaskHandler, @unchecked Sendable {
     /// A preload's answers say nothing of the server's health (C73's watch).
     var reportsAnswers: Bool { false }
 
-    init(limit: Int64) {
+    init(offset: Int64, limit: Int64) {
+        self.offset = offset
         self.limit = limit
     }
 
-    func begin(_ continuation: CheckedContinuation<SongHeads.Head, any Error>, start: () -> any FeedTask) {
+    func begin(_ continuation: CheckedContinuation<(bytes: Data, total: Int64), any Error>, start: () -> any FeedTask) {
         guard !isOver else {
             continuation.resume(throwing: CancellationError())
             return
@@ -328,8 +425,12 @@ private final class HeadJob: FeedTaskHandler, @unchecked Sendable {
             return .cancel
         }
         guard http.statusCode == 206,
-              let length = StreamFeeder.total(contentRange: http.value(forHTTPHeaderField: "Content-Range"), offset: 0) else {
+              let length = FeedSession.total(contentRange: http.value(forHTTPHeaderField: "Content-Range"), offset: offset) else {
             end(.failure(HeadFetchError.noRanges))
+            return .cancel
+        }
+        guard offset < length else {
+            end(.failure(HeadFetchError.refused))
             return .cancel
         }
         total = length
@@ -344,7 +445,7 @@ private final class HeadJob: FeedTaskHandler, @unchecked Sendable {
 
     func finished(_ error: (any Error)?) {
         guard !isOver else { return }
-        if error == nil, let total, Int64(data.count) == min(limit, total) {
+        if error == nil, let total, Int64(data.count) == min(limit, total - offset) {
             finish()
         } else {
             end(.failure(HeadFetchError.refused))
@@ -353,10 +454,10 @@ private final class HeadJob: FeedTaskHandler, @unchecked Sendable {
 
     private func finish() {
         guard let total else { return end(.failure(HeadFetchError.refused)) }
-        end(.success(SongHeads.Head(bytes: data, total: total)))
+        end(.success((data, total)))
     }
 
-    private func end(_ result: Result<SongHeads.Head, any Error>) {
+    private func end(_ result: Result<(bytes: Data, total: Int64), any Error>) {
         guard !isOver else { return }
         isOver = true
         task?.cancel()

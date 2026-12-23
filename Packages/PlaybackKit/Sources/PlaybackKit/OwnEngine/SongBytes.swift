@@ -11,6 +11,11 @@ import SubsonicKit
 /// replaces it. A dropped connection is asked again at the missing byte by C68's rules (`FeedRetry`: a
 /// growing wait, at once on a network change, on a fresh session, for the window); only then does the song
 /// fail, for the network's sake.
+///
+/// N94: a transcoded stream comes in order with no length and no ranges (`allowsSequential`): its length grows as
+/// its bytes arrive and is known when the answer ends (at most `sequentialLimit`), a new try gets it again from its
+/// first byte, and the decoder reads as it arrives. `restart(at:)` starts the store over on another stream of the
+/// song (a transcode from a time offset).
 final class SongBytes: @unchecked Sendable {
     enum Trouble: Error, Equatable {
         /// The network's (C68): the model loads the song again once the network is back.
@@ -18,7 +23,8 @@ final class SongBytes: @unchecked Sendable {
         /// The server's answer isn't the song's bytes: an HTTP status, a part that doesn't say where it
         /// starts, another length than before.
         case refused(String)
-        /// The stream comes whole only, with no length (the server is transcoding it): not for this engine.
+        /// The stream comes whole only, with no length (the server is transcoding it), for a song that isn't
+        /// asked for as a transcode: not for this engine as it is.
         case wholeOnly
         /// The head this store started from (N89) isn't the server's song any more (another length): it's
         /// thrown away, and the song starts again from the server's bytes.
@@ -28,6 +34,11 @@ final class SongBytes: @unchecked Sendable {
         case closed
     }
 
+    /// N94: a sequential stream broke off (`restartsOnDrop`): its reader asks for the rest from a time. Thrown by a
+    /// read of a byte that isn't here; what's here is still read.
+    struct BrokenOff: Error, Equatable {}
+
+    /// The song's address (the store's identity); requests go to `address`, which a restart changes (N94).
     let url: URL
     let isFile: Bool
     private let connections: any FeedConnections
@@ -44,13 +55,39 @@ final class SongBytes: @unchecked Sendable {
     private var failure: Trouble?
     private var waiters: [Int: CheckedContinuation<Void, Never>] = [:]
     private var waiterCount = 0
+    /// Reads asked for so far (N125, `readerProgress`).
+    private var readCount = 0
     /// Where a reader waits for bytes that aren't here.
     private var wanted: Int64?
+    /// N128: the reads under way that found their bytes missing, between two looks as well as parked (`tryAgain`).
+    private var reading = 0
     private var bytesPerSecond = 0.0
     private var requestStarts: [Int64] = []
     /// It started from a head fetched ahead (N89), not yet checked against the server's answer.
     private var headUnchecked = false
     private var seededLength: Int64 = 0
+    /// Where the stream goes on from after the head (N96: past an M4A's tail, or an MP3's skipped cover); 0 for none.
+    private var seededResume: Int64 = 0
+    /// N94: a stream with no length and no ranges may be taken, in order (a transcode).
+    private var mayBeSequential = false
+    /// N94: the stream comes in order with no length: the length is known when it ends.
+    private var isSequential = false
+    /// N94: a sequential stream that breaks off throws `BrokenOff` at once, for its reader to ask from a time.
+    private var dropsToReader = false
+    /// The sequential stream broke off, for its reader to ask again from a time (`BrokenOff`).
+    private var isBrokenOff = false
+    /// Where requests go: `url`, or the stream a restart asked for.
+    private var address: URL
+    /// N123: the server (or a proxy) sent the whole song for a part of it, or says it takes no ranges: asking elsewhere
+    /// gains nothing. Not told by a 200 for `bytes=0-` alone, which some servers send and still take ranges.
+    private var ignoresRanges = false
+    /// N123: bytes of the song have come from the server: an error of the server's after that is a passing one.
+    private var hasServed = false
+    /// Counts restarts: what a request of an earlier one brings is thrown away.
+    private var epoch = 0
+    /// The song's length as the server says it (`X-Content-Duration`, Navidrome's), seconds.
+    private var serverSeconds: TimeInterval?
+    private var parkingHook: (@Sendable () -> Void)?
 
     // On `queue` only.
     private var fetch: ByteFetch?
@@ -59,11 +96,14 @@ final class SongBytes: @unchecked Sendable {
     /// When the connection first dropped, in this run of tries; nil while bytes are coming.
     private var droppedAt: Date?
     private var attempts = 0
+    /// N123: the most requests this song gets, whatever the server does.
+    private let budget: RequestBudget
+    private let budgetKey: String
 
     init(
         url: URL, connections: any FeedConnections = FeedSession.shared, retry: FeedRetry = .standard,
-        queue: DispatchQueue = StreamFeeder.queue, now: @escaping @Sendable () -> Date = { Date() },
-        heads: SongHeads? = .shared
+        queue: DispatchQueue = FeedSession.queue, now: @escaping @Sendable () -> Date = { Date() },
+        heads: SongHeads? = .shared, budget: RequestBudget = .shared
     ) {
         self.url = url
         self.connections = connections
@@ -71,6 +111,9 @@ final class SongBytes: @unchecked Sendable {
         self.queue = queue
         self.now = now
         self.heads = heads
+        self.budget = budget
+        budgetKey = "\(ObjectIdentifier(connections).hashValue) " + (TranscodeOnlySongs.key(url) ?? url.absoluteString)
+        address = url
         isFile = url.isFileURL
         if isFile {
             descriptor = open(url.path, O_RDONLY)
@@ -90,15 +133,24 @@ final class SongBytes: @unchecked Sendable {
     }
 
     /// N89: the song's head, fetched ahead, is here before anyone reads; the rest is asked for at once, from
-    /// where it ends. The server's first answer checks it (`received`).
+    /// where it ends. The server's first answer checks it (`received`). N96: every part of it (an M4A's tail
+    /// too), the rest asked for from the head's `resume`.
     private func seed(with head: SongHeads.Head) {
-        let wrote = head.bytes.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, head.bytes.count, 0) }
-        guard wrote == head.bytes.count, wrote > 0 else { return }
-        ranges = [0..<Int64(wrote)]
+        for part in head.parts {
+            let wrote = part.bytes.withUnsafeBytes { pwrite(descriptor, $0.baseAddress, part.bytes.count, off_t(part.offset)) }
+            guard wrote == part.bytes.count else {
+                // Nothing of a head written only in part is used.
+                ranges = []
+                return
+            }
+            add(part.offset..<part.end)
+        }
+        guard !ranges.isEmpty else { return }
         total = head.total
         headUnchecked = true
-        seededLength = Int64(wrote)
-        wanted = Int64(wrote)
+        seededLength = head.length
+        seededResume = head.resume
+        wanted = head.resume
         queue.async { self.steer() }
     }
 
@@ -111,10 +163,41 @@ final class SongBytes: @unchecked Sendable {
 
     // MARK: What's here
 
+    /// 512 MiB: about 3 h 45 min at 320 kbps; past it a sequential stream fails.
+    static let sequentialLimit: Int64 = 512 << 20
+
+    /// N94: a stream with no length and no ranges is taken, in order (set before anything is fetched).
+    var allowsSequential: Bool {
+        get { lock.withLock { mayBeSequential } }
+        set { lock.withLock { mayBeSequential = newValue } }
+    }
+
+    /// N94: a sequential stream that breaks off throws `BrokenOff` at once instead of being asked again from its
+    /// start (the server takes `timeOffset`, so the reader asks for the rest from a time).
+    var restartsOnDrop: Bool {
+        get { lock.withLock { dropsToReader } }
+        set { lock.withLock { dropsToReader = newValue } }
+    }
+
+    /// The stream came with no length: its length is known only once it has ended.
+    var isSequentialStream: Bool { lock.withLock { isSequential } }
+    /// The song's length the server gave with its answer (`X-Content-Duration`), if it did.
+    var serverDuration: TimeInterval? { lock.withLock { serverSeconds } }
+    /// How many restarts the store has had (N94).
+    var restarts: Int { lock.withLock { epoch } }
+
     var totalLength: Int64? { lock.withLock { total } }
     var trouble: Trouble? { lock.withLock { failure } }
+    /// N125: the reads asked for so far, and whether one waits for bytes that aren't here (a slow server): neither
+    /// moving on nor waiting, a decoder is busy with what it has (`SongOpening`).
+    var readerProgress: (reads: Int, isWaiting: Bool) { lock.withLock { (readCount, !waiters.isEmpty) } }
     /// Each request's first byte, in order (tests, and the live check).
     var requests: [Int64] { lock.withLock { requestStarts } }
+    /// Tests (N128): called by a read that found nothing, once it has asked for its bytes and before it parks.
+    var beforeParkingForTests: (@Sendable () -> Void)? {
+        get { lock.withLock { parkingHook } }
+        set { lock.withLock { parkingHook = newValue } }
+    }
 
     /// Every byte from `offset` to the song's end is here.
     func isHere(from offset: Int64) -> Bool {
@@ -123,6 +206,11 @@ final class SongBytes: @unchecked Sendable {
             if offset >= total { return true }
             return covering(offset).map { $0.upperBound >= total } ?? false
         }
+    }
+
+    /// Where the bytes here from `offset` on stop (the first missing byte, or the end); nil when `offset` isn't here.
+    func hereThrough(_ offset: Int64) -> Int64? {
+        lock.withLock { covering(offset)?.upperBound }
     }
 
     func has(_ offset: Int64, count: Int) -> Bool {
@@ -146,8 +234,8 @@ final class SongBytes: @unchecked Sendable {
     /// Starts fetching from the beginning with nobody reading yet (the song lined up next).
     func warmUp() {
         let needed = lock.withLock { () -> Bool in
-            // From the first missing byte: after a head fetched ahead (N89), from where it ends.
-            let from = covering(0)?.upperBound ?? 0
+            // From the first missing byte: after a head fetched ahead (N89), from where it goes on (N96).
+            let from = covering(seededResume)?.upperBound ?? seededResume
             guard !isFile, failure == nil, wanted == nil, total.map({ from < $0 }) ?? true else { return false }
             wanted = from
             return true
@@ -158,9 +246,14 @@ final class SongBytes: @unchecked Sendable {
     /// 1...`count` bytes at `offset`, waiting for them to arrive; empty at the song's end.
     func read(at offset: Int64, count: Int) async throws -> [UInt8] {
         guard offset >= 0, count > 0 else { return [] }
+        var isCounted = false
+        defer {
+            if isCounted { lock.withLock { reading -= 1 } }
+        }
         while true {
             try Task.checkCancellation()
             let found: [UInt8]? = try lock.withLock {
+                readCount += 1
                 guard descriptor >= 0 else { throw failure ?? Trouble.closed }
                 if let total, offset >= total { return [] }
                 // What's here is read whatever happened since: a song plays on to its first missing byte.
@@ -173,12 +266,18 @@ final class SongBytes: @unchecked Sendable {
                     return out
                 }
                 if let failure { throw failure }
+                if isBrokenOff { throw BrokenOff() }
                 if isFile { return [] }
                 wanted = offset
+                if !isCounted {
+                    isCounted = true
+                    reading += 1
+                }
                 return nil
             }
             if let found { return found }
             queue.async { self.steer() }
+            beforeParkingForTests?()
             await waitForChange(at: offset)
         }
     }
@@ -196,14 +295,48 @@ final class SongBytes: @unchecked Sendable {
     }
 
     /// A store that failed for the network's sake is asked again (the model loads the same song again once
-    /// the network is back, C68): what it holds is kept.
+    /// the network is back, C68; a song lined up in a dead spot that is due now, N123): what it holds is kept, and
+    /// the next read asks for the first missing byte, with a window of its own. Nothing for a store that hasn't failed.
     func revive() {
         lock.withLock {
             if case .network = failure { failure = nil }
+            isBrokenOff = false
         }
         queue.async {
             self.droppedAt = nil
             self.attempts = 0
+        }
+    }
+
+    /// N94: the store starts over on `url`, another stream of the same song (a transcode from a time offset): what it
+    /// held goes, and the new stream is fetched from its first byte. A dropped connection's tries (C68) go on counting
+    /// from the first drop. Called by the song's one reader, between its reads.
+    /// `fetches` false (N123): nothing is asked for until something is read.
+    func restart(at url: URL, fetches: Bool = true) {
+        let parked: [CheckedContinuation<Void, Never>] = lock.withLock {
+            guard descriptor >= 0, !isFile else { return [] }
+            if case .closed? = failure { return [] }
+            epoch += 1
+            address = url
+            ranges = []
+            seededResume = 0
+            total = nil
+            isSequential = false
+            isBrokenOff = false
+            failure = nil
+            _ = ftruncate(descriptor, 0)
+            wanted = fetches ? 0 : nil
+            return takeWaiters()
+        }
+        for waiter in parked { waiter.resume() }
+        queue.async {
+            self.pendingTry?.cancel()
+            self.pendingTry = nil
+            self.fetch?.task?.cancel()
+            self.fetch = nil
+            // N128: or what a read has asked for since (one woken above may have looked before this ran, and seen the
+            // old request as its bytes on their way).
+            if fetches { self.start(at: 0) } else { self.steer() }
         }
     }
 
@@ -235,6 +368,11 @@ final class SongBytes: @unchecked Sendable {
             if ranges[middle].upperBound <= offset { low = middle + 1 } else { high = middle }
         }
         return low < ranges.count && ranges[low].contains(offset) ? ranges[low] : nil
+    }
+
+    /// How many bytes of `range` are here.
+    private func heldCount(in range: Range<Int64>) -> Int64 {
+        ranges.reduce(0) { $0 + max(0, min($1.upperBound, range.upperBound) - max($1.lowerBound, range.lowerBound)) }
     }
 
     private func add(_ range: Range<Int64>) {
@@ -289,7 +427,7 @@ final class SongBytes: @unchecked Sendable {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 let isReady = lock.withLock { () -> Bool in
                     let atEnd = total.map { offset >= $0 } ?? false
-                    if Task.isCancelled || failure != nil || covering(offset) != nil || atEnd { return true }
+                    if Task.isCancelled || failure != nil || isBrokenOff || covering(offset) != nil || atEnd { return true }
                     waiters[id] = continuation
                     return false
                 }
@@ -306,7 +444,7 @@ final class SongBytes: @unchecked Sendable {
     /// Points the fetching at where the reader waits: nothing when those bytes are on their way.
     private func steer() {
         let target: Int64? = lock.withLock {
-            guard failure == nil, !isFile, let place = wanted else { return nil }
+            guard failure == nil, !isBrokenOff, !isFile, let place = wanted else { return nil }
             if covering(place) != nil || (total.map { place >= $0 } ?? false) {
                 wanted = nil
                 return nil
@@ -320,6 +458,8 @@ final class SongBytes: @unchecked Sendable {
             return
         }
         if let fetch {
+            // In order with no ranges: everything comes from the one request.
+            if lock.withLock({ isSequential || (fetch.isWhole && ignoresRanges) }) { return }
             let speed = lock.withLock { (hop, bytesPerSecond) }
             if target >= fetch.start, target <= fetch.head + speed.0 { return }
             // Not far ahead of a request whose speed isn't known yet: wait until it is, then choose.
@@ -337,66 +477,120 @@ final class SongBytes: @unchecked Sendable {
             fetch = nil
             return
         }
+        // N123: too many requests for this song already: this one waits its turn.
+        let pause = budget.wait(for: budgetKey)
+        guard pause == 0 else {
+            fetch = nil
+            resumeAt = offset
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, pendingTry != nil else { return }
+                pendingTry = nil
+                start(at: resumeAt)
+            }
+            pendingTry = item
+            queue.asyncAfter(deadline: .now() + pause, execute: item)
+            return
+        }
         var timeout = retry.timeout
         if let droppedAt {
             // A new try lasts no longer than what's left of the window (but long enough for a handshake).
             timeout = min(retry.timeout, max(5, retry.window - now().timeIntervalSince(droppedAt)))
         }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        let (target, mine) = lock.withLock { () -> (URL, Int) in
+            requestStarts.append(offset)
+            return (address, epoch)
+        }
+        var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
-        let next = ByteFetch(store: self, start: offset, generation: connections.generation)
+        // Never compressed on the way (N123): its length and places would be the compressed answer's.
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let next = ByteFetch(store: self, start: offset, generation: connections.generation, epoch: mine)
         fetch = next
         resumeAt = offset
-        lock.withLock { requestStarts.append(offset) }
         next.task = connections.start(request, handler: next)
     }
 
     fileprivate func received(_ response: URLResponse, for source: ByteFetch) -> URLSession.ResponseDisposition {
-        guard source === fetch else { return .cancel }
+        guard source === fetch, lock.withLock({ source.epoch == epoch }) else { return .cancel }
         guard let http = response as? HTTPURLResponse else {
             fail(.refused("no HTTP answer"))
             return .cancel
         }
-        if FeedLoad.gatewayTrouble.contains(http.statusCode) {
+        if NetworkTrouble.gatewayStatuses.contains(http.statusCode) {
             // The gateway couldn't reach the server (C105): tried again as a dropped connection is, once
             // this answer's end comes.
             source.answeredByGateway = true
             return .cancel
         }
+        if http.statusCode == 429 || (http.statusCode >= 500 && lock.withLock({ hasServed })) {
+            // N123: asked too often, or an error of a server that has been sending this song: tried again within the
+            // window, not before the server says.
+            source.passingStatus = http.statusCode
+            source.retryAfter = Self.retryAfter(http.value(forHTTPHeaderField: "Retry-After"), now: now())
+            return .cancel
+        }
         if (200..<300).contains(http.statusCode), SongReply.isNotAudio(mimeType: http.mimeType) {
             // N88: the server's answer in place of the song (Navidrome's 200 with its JSON error for a file it
-            // can't read). A failure of the song's own, not the network's, and not a song for the other engine.
+            // can't read). A failure of the song's own, not the network's, and not a format this engine doesn't read.
             fail(.refused("The server sent no audio (\(http.mimeType ?? "unknown"))"))
             return .cancel
         }
         var length: Int64?
+        // Compressed all the same (N123): what arrives here is unpacked, the length and places given are not.
+        let encoding = http.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() ?? "identity"
+        let isPacked = !encoding.isEmpty && encoding != "identity"
         if http.statusCode == 206 {
-            // A part must say where it starts (the byte asked for) and the whole length (C49).
-            length = StreamFeeder.total(contentRange: http.value(forHTTPHeaderField: "Content-Range"), offset: source.start)
-            guard length != nil else {
+            // A part must say where it starts (the byte asked for) and the whole length (C49). One that leaves the length
+            // open (`*`, N123) goes by the length known, or ends the song where it ends itself: no end was asked for.
+            let place = http.value(forHTTPHeaderField: "Content-Range")
+            length = FeedSession.total(contentRange: place, offset: source.start)
+                ?? FeedSession.end(openContentRange: place, offset: source.start).flatMap { end in
+                    let known = lock.withLock { total } ?? end
+                    return end <= known ? known : nil
+                }
+            guard length != nil, !isPacked else {
                 fail(.refused("a part without its place"))
                 return .cancel
             }
+            if source.start > 0 { lock.withLock { ignoresRanges = false } }
         } else if http.statusCode == 200 {
-            guard http.expectedContentLength > 0 else {
-                fail(.wholeOnly)
-                return .cancel
+            if http.expectedContentLength <= 0 || isPacked {
+                // N94: a transcode, in order with no length: taken as it comes when it's asked for as one.
+                let taken = lock.withLock { () -> Bool in
+                    guard mayBeSequential, total == nil else { return false }
+                    isSequential = true
+                    return true
+                }
+                guard taken else {
+                    fail(.wholeOnly)
+                    return .cancel
+                }
+            } else {
+                length = http.expectedContentLength
             }
             // The whole song from its first byte, whatever was asked for.
-            length = http.expectedContentLength
+            source.isWhole = true
+            if source.start > 0 || http.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "none" {
+                lock.withLock { ignoresRanges = true }
+            }
             source.start = 0
             source.head = 0
         } else {
             fail(.refused("HTTP \(http.statusCode)"))
             return .cancel
         }
+        let seconds = http.value(forHTTPHeaderField: "X-Content-Duration").flatMap(Double.init).flatMap { $0 > 0 ? $0 : nil }
         enum Check { case same, other, staleHead }
         let check = lock.withLock { () -> Check in
+            if seconds != nil { serverSeconds = seconds }
+            guard let length else { return .same }
+            isSequential = false
             if let total, total != length {
                 guard headUnchecked else { return .other }
                 // N89: the head fetched ahead is of another file than the server's now. Nothing of it may be
                 // read any more.
                 ranges = []
+                seededResume = 0
                 self.total = length
                 headUnchecked = false
                 return .staleHead
@@ -425,27 +619,50 @@ final class SongBytes: @unchecked Sendable {
     fileprivate func received(_ data: Data, for source: ByteFetch) {
         guard source === fetch, !data.isEmpty else { return }
         var ranIntoKnownBytes = false
+        var isTooLong = false
+        var isNews = false
         let parked: [CheckedContinuation<Void, Never>] = lock.withLock {
-            guard descriptor >= 0 else { return [] }
+            guard descriptor >= 0, source.epoch == epoch else { return [] }
+            if isSequential, source.head + Int64(data.count) > Self.sequentialLimit {
+                isTooLong = true
+                return []
+            }
+            hasServed = true
+            let held = heldCount(in: source.head..<source.head + Int64(data.count))
             var at = source.head
             for region in data.regions {
                 region.withUnsafeBytes { _ = pwrite(descriptor, $0.baseAddress, $0.count, at) }
                 at += Int64(region.count)
             }
             add(source.head..<at)
+            isNews = held < at - source.head
             source.received += at - source.head
             source.head = at
             if let answeredAt = source.answeredAt {
                 let flowing = now().timeIntervalSince(answeredAt)
                 if flowing > 0.05, source.received >= 16384 { bytesPerSecond = Double(source.received) / flowing }
             }
-            if let range = covering(at), range.upperBound > at { ranIntoKnownBytes = true }
+            // A sequential stream comes again from its start after a new try: it runs over what's here.
+            // So does the whole song sent for a part of it (N123): asking after them would only bring it again, so the
+            // one request goes on, unless nothing is missing after them.
+            if !isSequential, let range = covering(at), range.upperBound > at {
+                ranIntoKnownBytes = !source.isWhole || total.map { range.upperBound >= $0 } ?? false
+            }
             return takeWaiters()
         }
         for waiter in parked { waiter.resume() }
-        // Coming again: a later drop gets a window of its own.
-        droppedAt = nil
-        attempts = 0
+        if isTooLong {
+            fetch?.task?.cancel()
+            fetch = nil
+            fail(.refused("The stream is longer than \(Self.sequentialLimit >> 20) MB"))
+            return
+        }
+        // Coming again: a later drop gets a window of its own. Not for bytes that were here (N123): a stream cut at the
+        // same place each time would be fetched again for ever.
+        if isNews {
+            droppedAt = nil
+            attempts = 0
+        }
         // Running into bytes already here: stop, and go on after them if the song goes on.
         if ranIntoKnownBytes { carryOn(after: source.head) }
     }
@@ -462,11 +679,43 @@ final class SongBytes: @unchecked Sendable {
     }
 
     fileprivate func finished(_ error: (any Error)?, for source: ByteFetch) {
-        guard source === fetch else { return }
+        guard source === fetch, lock.withLock({ source.epoch == epoch }) else { return }
         fetch = nil
         resumeAt = source.head
         if source.answeredByGateway {
             tryAgain(after: "the gateway couldn't reach the server")
+            return
+        }
+        if let status = source.passingStatus {
+            tryAgain(after: "HTTP \(status)", isAnswered: true, notBefore: source.retryAfter)
+            return
+        }
+        enum Sequential { case no, ended, dropped, again }
+        let sequential = lock.withLock { () -> Sequential in
+            guard isSequential, total == nil else { return .no }
+            if error == nil {
+                // Its end: now its length is known (what an earlier try brought may go further, N123).
+                total = max(source.head, covering(0)?.upperBound ?? 0)
+                return .ended
+            }
+            return dropsToReader && NetworkTrouble.isNetwork(error!) ? .dropped : .again
+        }
+        switch sequential {
+        case .no:
+            break
+        case .ended:
+            wake()
+            return
+        case .dropped:
+            let parked = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+                isBrokenOff = true
+                return takeWaiters()
+            }
+            for waiter in parked { waiter.resume() }
+            return
+        case .again:
+            // C68's tries: the stream again from its first byte (no ranges), over what's here.
+            if NetworkTrouble.isNetwork(error!) { tryAgain(after: error!.localizedDescription) } else { fail(.refused(error!.localizedDescription)) }
             return
         }
         let isShort = lock.withLock { total.map { source.head < $0 } ?? true }
@@ -488,7 +737,9 @@ final class SongBytes: @unchecked Sendable {
 
     /// The connection dropped: a new request after a short wait, or at once when a new session comes (the
     /// network changed), until the window is over (C68).
-    private func tryAgain(after message: String) {
+    /// `isAnswered` (N123): the server answered, so the connection is fine and a new session changes nothing.
+    /// `notBefore`: its own wait in seconds (`Retry-After`), kept to within the window.
+    private func tryAgain(after message: String, isAnswered: Bool = false, notBefore: TimeInterval? = nil) {
         let moment = now()
         let since = droppedAt ?? moment
         droppedAt = since
@@ -496,7 +747,11 @@ final class SongBytes: @unchecked Sendable {
         guard elapsed < retry.window else {
             // With nobody waiting for the missing bytes the fetching only stops: the read that needs them
             // asks again then, with a window of its own.
-            if lock.withLock({ waiters.isEmpty }) {
+            // N128: told by the reads under way, not by who is parked. A reader woken by this try's answer and not yet
+            // parked again counted as nobody: with its look already taken (the request was still there) it then parked
+            // with no try, no failure and nothing to wake it, for ever; with its look still to come it got a new window,
+            // and another after that.
+            if lock.withLock({ reading == 0 }) {
                 droppedAt = nil
                 attempts = 0
             } else {
@@ -505,26 +760,68 @@ final class SongBytes: @unchecked Sendable {
             return
         }
         let generation = connections.generation
-        let wait = min(retry.wait(before: attempts), retry.window - elapsed)
+        let wait = min(max(retry.wait(before: attempts), notBefore ?? 0), retry.window - elapsed)
         attempts += 1
-        let item = DispatchWorkItem { [weak self] in self?.tryNow(ifStill: generation) }
+        let item = DispatchWorkItem { [weak self] in self?.tryNow(ifStill: isAnswered ? nil : generation) }
         pendingTry = item
         queue.asyncAfter(deadline: .now() + wait, execute: item)
-        connections.whenRenewed { [weak self] in
-            guard let self else { return }
-            self.queue.async { self.tryNow(ifStill: generation) }
+        if !isAnswered {
+            connections.whenRenewed { [weak self] in
+                guard let self else { return }
+                self.queue.async { self.tryNow(ifStill: generation) }
+            }
         }
         // Readers look again: one that asks elsewhere moves the try there.
         wake()
     }
 
-    private func tryNow(ifStill generation: Int) {
+    /// `Retry-After`: seconds, or a date.
+    static func retryAfter(_ text: String?, now: Date) -> TimeInterval? {
+        guard let text = text?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+        if let seconds = TimeInterval(text) { return seconds.isFinite && seconds > 0 ? seconds : nil }
+        let reader = DateFormatter()
+        reader.locale = Locale(identifier: "en_US_POSIX")
+        reader.timeZone = TimeZone(identifier: "GMT")
+        reader.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return reader.date(from: text).map { max(0, $0.timeIntervalSince(now)) }
+    }
+
+    private func tryNow(ifStill generation: Int?) {
         guard let item = pendingTry else { return }
         item.cancel()
         pendingTry = nil
         // Not on the session the connection dropped on: its other connections may be as dead.
-        connections.renew(ifStill: generation)
+        if let generation { connections.renew(ifStill: generation) }
         start(at: resumeAt)
+    }
+}
+
+/// The most requests one song gets, whatever its server does (N123): a burst (seeks, a FLAC's search for its place),
+/// then one each `interval`. Shared by every store of the song (each load makes one), so loading it again buys nothing.
+final class RequestBudget: @unchecked Sendable {
+    /// At most 120 in a song's first minute and 60 in each after.
+    static let shared = RequestBudget(burst: 60, interval: 1)
+
+    let burst: Double
+    let interval: TimeInterval
+    private let lock = NSLock()
+    private var spent: [String: (left: Double, at: TimeInterval)] = [:]
+
+    init(burst: Int, interval: TimeInterval) {
+        self.burst = Double(burst)
+        self.interval = interval
+    }
+
+    /// 0: the request may go, and is counted. Else how long to wait before asking here again.
+    func wait(for key: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> TimeInterval {
+        lock.withLock {
+            func left(_ entry: (left: Double, at: TimeInterval)) -> Double { min(burst, entry.left + (now - entry.at) / interval) }
+            if spent.count > 200 { spent = spent.filter { left($0.value) < burst } }
+            let current = spent[key].map(left) ?? burst
+            guard current >= 1 else { return max(0.001, (1 - current) * interval) }
+            spent[key] = (current - 1, now)
+            return 0
+        }
     }
 }
 
@@ -538,13 +835,21 @@ private final class ByteFetch: FeedTaskHandler, @unchecked Sendable {
     var received: Int64 = 0
     var answeredAt: Date?
     var answeredByGateway = false
+    /// N123: the whole song from its first byte, whatever was asked for: everything comes from this one request.
+    var isWhole = false
+    /// N123: an error worth another try (429, or a 5xx after bytes of the song), and the server's wait for it.
+    var passingStatus: Int?
+    var retryAfter: TimeInterval?
     let generation: Int
+    /// The store's restart it was made for (N94).
+    let epoch: Int
 
-    init(store: SongBytes, start: Int64, generation: Int) {
+    init(store: SongBytes, start: Int64, generation: Int, epoch: Int) {
         self.store = store
         self.start = start
         head = start
         self.generation = generation
+        self.epoch = epoch
     }
 
     func received(_ response: URLResponse) -> URLSession.ResponseDisposition {

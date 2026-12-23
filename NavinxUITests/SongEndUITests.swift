@@ -1,7 +1,7 @@
 import XCTest
 
-/// Lets a song play to its end and checks the app is still there (the user's report of 2026-11-07: "the
-/// app crashes when a song finishes", which the simulator didn't reproduce: `docs/log/C15.md`). Each test
+/// Lets a song play to its end and checks the app is still there (a crash reported when a
+/// song finished, which the simulator didn\'t reproduce). Each test
 /// seeks to a couple of seconds before the end with the scrubber and waits. The builder also tried the last
 /// song of a queue, Repeat One, the kept song, a restored one and a song ending on Home, the album, the
 /// queue and the lyrics pages: all passed once and aren't kept. **This writes to the server as the login given:**

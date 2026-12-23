@@ -364,6 +364,17 @@ struct SplitAppWidth: ViewModifier {
     }
 }
 
+/// Tells `action` the split's value on every frame it changes (N105). Only this reads it, so what it's put on isn't
+/// drawn again with it.
+struct FollowsSplit: ViewModifier {
+    let opening: PlayerOpening
+    let action: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: opening.splitProgress) { _, progress in action(progress) }
+    }
+}
+
 /// The player's backdrop where the player is during a fold's slide on the cover display (C95), under the page, which
 /// covers it once presented: from the slide's edge to the window's end. Only this reads the value each frame.
 struct FoldSlideStandIn: View {
@@ -441,7 +452,7 @@ private final class SplitTicker: NSObject {
         self.step = step
         super.init()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.runsAtFullRate()
         link.add(to: .main, forMode: .common)
         self.link = link
     }

@@ -1,9 +1,12 @@
+@testable import AppCore
 import DeviceCheck
+import DeviceIdentity
 import Foundation
 import HubKit
 import ImportKit
 import PlaybackKit
 import SubsonicKit
+import SwiftUI
 import UIKit
 import Testing
 @testable import Navinx
@@ -55,8 +58,11 @@ private actor FakeHub: HubAPI {
         try? await Task.sleep(for: delay)
         return try result.get()
     }
+    private var answers = Int.max
+    func refuse(after count: Int) { answers = count }
     private func record(_ request: HubRequest) -> (Result<HubReply, HubError>, Duration) {
         sent.append(request)
+        if sent.count > answers { return (.failure(.unreachable), .zero) }
         return (reply, replyDelay)
     }
 }
@@ -649,25 +655,90 @@ struct HubModelTests {
     }
 
     @Test func theBackdropTurnsTheHueInHSL() {
-        let (h, s, l) = UIColor.hsl(r: 1, g: 0, b: 0)
+        let (h, s, l) = HSL.hsl(r: 1, g: 0, b: 0)
         #expect(h == 0 && s == 1 && l == 0.5)
-        let (r, g, b) = UIColor.rgb(h: 120, s: 1, l: 0.5)
+        let (r, g, b) = HSL.rgb(h: 120, s: 1, l: 0.5)
         #expect(r == 0 && g == 1 && b == 0)
-        let shifted = UIColor(red: 1, green: 0, blue: 0, alpha: 1).shiftingHSLHue(by: -120)
-        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-        shifted.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        #expect(abs(blue - 1) < 0.001 && red < 0.001 && green < 0.001)
+        let environment = EnvironmentValues()
+        let shifted = Color(.sRGB, red: 1, green: 0, blue: 0).shiftingHSLHue(by: -120, in: environment).resolve(in: environment)
+        #expect(abs(shifted.blue - 1) < 0.001 && shifted.red < 0.001 && shifted.green < 0.001)
     }
 }
 
 /// The server's section for the phone's Missing Music (C117, D298).
 @MainActor
 struct HubMissingTests {
-    private func model(_ fake: FakeHub, list: MissingList) -> HubModel {
+    private func model(_ fake: FakeHub, list: MissingList, sent: MissingSent? = nil) -> HubModel {
         let model = HubModel()
         model.connect = { .ready(fake) }
         model.missingList = { list }
+        model.missingAccount = { "a" }
+        model.missingSent = sent ?? fresh()
         return model
+    }
+
+    private func fresh() -> MissingSent { MissingSent(defaults: UserDefaults(suiteName: "n107-\(UUID())")!) }
+
+    /// The tab's root as the server draws it while it holds a list.
+    private var rootWithSection: HubScreen {
+        var screen = root()
+        screen.sections.append(HubSection(id: "missing", parts: []))
+        return screen
+    }
+
+    /// One launch of the app: what it sent.
+    private func launch(_ list: MissingList, _ sent: MissingSent, at time: TimeInterval, holds: Bool = true, parts: HubReplyKind = .taken) async -> Int {
+        let fake = FakeHub(.shown(holds ? rootWithSection : root()))
+        await fake.set(screen: artists)
+        if parts == .refused { await fake.set(reply: .failure(.unreachable)) }
+        let model = model(fake, list: list, sent: sent)
+        model.now = { Date(timeIntervalSince1970: time) }
+        await model.probe()
+        await model.checkMissing()
+        await model.checkMissing()
+        await model.reload()
+        _ = await model.openMissing(artist: nil)
+        return await fake.sent.count
+    }
+
+    private enum HubReplyKind { case taken, refused }
+
+    @Test func aLaunchSendsOnlyWhatChangedOrMayBeForgotten() async {
+        let day = 86_400.0, sent = fresh(), one = list([("Nude", "Radiohead")])
+        #expect(await launch(MissingList(), sent, at: 0) == 0, "never had a list: nothing goes")
+        #expect(await launch(one, sent, at: 0) == 1, "once in a launch, opening and pulling to refresh included")
+        #expect(await launch(one, sent, at: 6 * day) == 0)
+        #expect(await launch(one, sent, at: 7 * day) == 1, "before the server forgets it")
+        #expect(await launch(one, sent, at: 7.5 * day, holds: false) == 0)
+        #expect(await launch(one, sent, at: 8 * day, holds: false) == 1, "the server shows no list: it lost this one")
+        #expect(await launch(list([("Airbag", "Radiohead")]), sent, at: 8 * day) == 1)
+        #expect(await launch(MissingList(), sent, at: 8 * day) == 1, "emptied: said once")
+        #expect(await launch(MissingList(), sent, at: 80 * day, holds: false) == 0)
+    }
+
+    @Test func onlyAListTakenWholeIsRemembered() async {
+        let sent = fresh(), one = list([("Nude", "Radiohead")])
+        #expect(await launch(one, sent, at: 0, parts: .refused) > 0)
+        #expect(sent.record(account: "a") == nil)
+        // In two parts, the second refused.
+        let long = list((0..<900).map { ("A song with quite a long title \($0)", "Radiohead") })
+        #expect(MissingShare.parts(of: long).count > 1)
+        let fake = FakeHub(.shown(root()))
+        await fake.set(screen: artists)
+        await fake.refuse(after: 1)
+        let model = model(fake, list: long, sent: sent)
+        await model.probe()
+        await model.checkMissing()
+        #expect(await fake.sent.count == 2 && sent.record(account: "a") == nil)
+    }
+
+    @Test func theRecordIsPerAccountAndGoesWithIt() {
+        let sent = fresh(), now = Date(timeIntervalSince1970: 0), profile = UUID()
+        sent.took(digest: "d", isEmpty: false, account: "\(profile.uuidString)-x", now: now)
+        sent.took(digest: "d", isEmpty: false, account: "b", now: now)
+        #expect(sent.isDue(digest: "d", isEmpty: false, account: "\(profile.uuidString)-y", isLost: false, now: now), "another server")
+        sent.remove(profileID: profile)
+        #expect(sent.record(account: "\(profile.uuidString)-x") == nil && sent.record(account: "b") != nil)
     }
 
     private func list(_ songs: [(String, String)]) -> MissingList {
@@ -702,17 +773,19 @@ struct HubMissingTests {
         let model = HubModel()
         model.connect = { .ready(fake) }
         model.missingList = { songs }
+        model.missingAccount = { "a" }
+        model.missingSent = fresh()
         await model.probe()
         await model.checkMissing()
         let first = await fake.sent
         #expect(first.count == 1 && first[0].screen == "missing" && first[0].action == "share")
         #expect(first[0].values["items"] == #"[["Road Trip","Nude","Radiohead","An Album","200"]]"#)
+        #expect(first[0].values["device"] == DeviceRecords().installMark, "each device's list is its own (N107)")
         await model.checkMissing()
         #expect(await fake.sent.count == 1, "the same list isn't sent again")
         songs = list([("Nude", "Radiohead"), ("Airbag", "Radiohead")])
         await model.checkMissing()
         #expect(await fake.sent.count == 2)
-        // A refused tab forgets it all: the next account's list goes again.
         await fake.set(probe: .absent)
         await model.probe()
         #expect(!model.offersMissing)

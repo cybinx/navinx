@@ -1,3 +1,4 @@
+import AppCore
 import PlaybackKit
 import SubsonicKit
 import SwiftUI
@@ -35,7 +36,7 @@ struct RecapView: View {
                 ) { dismiss() }
             }
         }
-        .statusBarHidden()
+        .hidesStatusBar()
         .preferredColorScheme(.dark)
         .task {
             if player.isPlaying { player.pause() }
@@ -178,6 +179,10 @@ private struct RecapStory: View {
             }
         }
         .onDisappear { drumrollTask?.cancel() }
+        // A Mac's keys (M6): Left and Right as the taps, Space as the long press. Nothing on the iPhone.
+        .recapKeys(previous: { step(-1) }, next: { step(1) }, hold: {
+            withAnimation(.easeOut(duration: 0.2)) { isHeld.toggle() }
+        })
     }
 
     // MARK: Header
@@ -498,7 +503,7 @@ private struct OpeningSlide: View {
                 .padding(.top, 18)
             Button(action: begin) {
                 HStack(spacing: 10) {
-                    Text("Tap to begin").font(.system(size: 14, weight: .bold))
+                    Text("\(DeviceFacts.pressVerb) to begin").font(.system(size: 14, weight: .bold))
                     Image(systemName: "arrow.right").font(.system(size: 13, weight: .bold))
                 }
                 .foregroundStyle(.white)

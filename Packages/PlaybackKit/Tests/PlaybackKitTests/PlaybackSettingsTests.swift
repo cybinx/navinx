@@ -223,6 +223,8 @@ import SubsonicKit
     }
 }
 
+// The iPhone's audio session; the Mac has none (`MacBridgeTests` covers its bridge).
+#if os(iOS)
 @Suite struct AudioSessionTests {
     @Test func onlyALostOutputCounts() {
         let lost: [AnyHashable: Any] = [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue]
@@ -247,3 +249,4 @@ import SubsonicKit
         #expect(SessionInterruption(userInfo: nil) == nil)
     }
 }
+#endif

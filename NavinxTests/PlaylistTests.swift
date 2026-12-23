@@ -1,3 +1,4 @@
+@testable import AppCore
 import Foundation
 import SubsonicKit
 import SwiftUI

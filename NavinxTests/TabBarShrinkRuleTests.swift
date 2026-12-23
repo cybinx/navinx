@@ -1,4 +1,5 @@
 import CoreGraphics
+import QuartzCore
 import Testing
 @testable import Navinx
 
@@ -120,5 +121,23 @@ struct SplitTrainSpringTests {
         #expect(abs(glass.x - before) < 0.1)
         let back = run(from: glass.x, to: 0, seconds: 1.5, velocity: glass.v)
         #expect(abs(back.x) < 0.002)
+    }
+
+    @Test func theShrinkKeepsTheFootInAnyHolder() {
+        // N105: drawn by the bar's holder, wherever the bar stands in it (0.70 about the bar's middle, its foot kept).
+        let holder = CGRect(x: 0, y: 0, width: 476, height: 669)
+        let middle = CGPoint(x: 238, y: 627.5) // a bar 83 pt tall at the holder's foot
+        let t = TabBarShrinkRule.transform(scale: 0.7, bar: CGSize(width: 476, height: 83), foot: 58, middle: middle, holder: holder)
+        func drawn(_ p: CGPoint) -> CGPoint {
+            CGPoint(x: (p.x - holder.midX) * t.m11 + holder.midX + t.m41, y: (p.y - holder.midY) * t.m22 + holder.midY + t.m42)
+        }
+        let foot = drawn(CGPoint(x: 238, y: 586 + 58))
+        #expect(abs(foot.y - 644) < 0.001 && abs(foot.x - 238) < 0.001)
+        #expect(abs(drawn(CGPoint(x: 338, y: 600)).x - 308) < 0.001)
+    }
+
+    @Test func standingTiesAreKept() {
+        #expect(!SplitTrain.isTie(CABasicAnimation(keyPath: "position")))
+        #expect(!SplitTrain.isTie(CASpringAnimation(keyPath: "bounds")))
     }
 }

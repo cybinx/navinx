@@ -1,3 +1,4 @@
+@testable import AppCore
 import CoreFoundation
 import CoreGraphics
 import SubsonicKit

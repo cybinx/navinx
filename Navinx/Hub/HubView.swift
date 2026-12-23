@@ -1,36 +1,6 @@
+import AppCore
 import HubKit
 import SwiftUI
-import UIKit
-
-/// The server's own tab (C27, D106): its own stack, the root screen the server sent, pull to
-/// refresh, and the sheets and pushed screens its actions open.
-struct HubTabView: View {
-    @Bindable var model: HubModel
-
-    var body: some View {
-        NavigationStack(path: $model.path) {
-            Group {
-                if let root = model.root {
-                    HubPageView(page: root, isRoot: true).keepsBottomRoom()
-                }
-            }
-            .navigationDestination(for: HubRoute.self) { route in
-                switch route {
-                case .library(let library):
-                    RouteDestination(route: library)
-                case .screen(let id):
-                    // As `RouteDestination` does for the pages it shows: a stack's destinations don't inherit the root's.
-                    if let page = model.page(id) { HubPageView(page: page, isRoot: false).keepsBottomRoom().expandsTabBarAtTop().shrinksTabBarBesidePlayer() }
-                }
-            }
-        }
-        .environment(\.openLibraryRoute) { model.path.append(.library($0)) }
-        .onChange(of: model.path) { model.pathChanged() }
-        .sheet(item: $model.sheet) { page in
-            HubSheetView(page: page)
-        }
-    }
-}
 
 /// A full page: today's Add look (D30, D72): the accent backdrop, the cards on it, an inline large title.
 struct HubPageView: View {
@@ -51,7 +21,7 @@ struct HubPageView: View {
         .modifier(HubPullToRefresh(enabled: isRoot))
         .background { HubBackdrop().ignoresSafeArea() }
         .navigationTitle(page.screen.title)
-        .toolbarTitleDisplayMode(.inlineLarge)
+        .largeInlineTitle()
         .hubRefreshes(page)
     }
 }
@@ -236,6 +206,6 @@ enum HubSymbol {
 
     /// The server's SF Symbol, or the fallback when this system doesn't have it.
     static func resolve(_ name: String) -> String {
-        UIImage(systemName: name) == nil ? fallback : name
+        SystemSymbol.exists(name) ? name : fallback
     }
 }

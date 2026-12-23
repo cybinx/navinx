@@ -1,7 +1,7 @@
 import UIKit
 
-// C98 (the owner on a real Duo, 1.1.1 (2): "the animations are perfect for the icons but the backdrop for the glass
-// background is a little buggy still for the tabs, same with the settings background and history"). The icons
+// C98 (on a real Duo, 1.1.1 (2): the icons moved well, but the glass behind the tabs,
+// behind Settings and behind History did not). The icons
 // ride the split's value frame by frame (C97); their glass didn't, because on iOS 27.2 it isn't drawn by the views
 // that were moved:
 // - The tab bar's glass is a `_GlassGroupView` beside the bar (under `_UIBottomTabBarGroupView`; the rail's under

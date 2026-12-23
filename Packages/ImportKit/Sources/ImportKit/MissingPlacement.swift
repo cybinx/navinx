@@ -58,22 +58,79 @@ public enum MissingPlacement {
         count > 0 ? "\(count) missing" : nil
     }
 
+    /// The playlist's songs with the arrivals in their places, and what became of each.
+    public struct Settled: Sendable, Hashable {
+        public var songIDs: [String]
+        /// The ones put in now.
+        public var added: [PlacedSong] = []
+        /// The ones that already stood at their place, so nothing was put in for them (N109).
+        public var alreadyThere: [PlacedSong] = []
+    }
+
     /// The playlist's songs with these arrivals in their places, each placed as its row was shown: after
     /// its anchor, else by its place in the source (lists saved before anchors were kept: the position
     /// rule, clamped). An arrival placed first becomes the anchor of the next ones that shared its own.
-    public static func placing(_ arrivals: [PlacedSong], group: MissingGroup, into current: [String]) -> [String] {
-        var songs = current
-        var group = group
+    ///
+    /// One that already stands at its place isn't put in again (N109, D410): another device with the same
+    /// list put it there, or an earlier write did whose answer never came.
+    public static func settling(_ arrivals: [PlacedSong], group original: MissingGroup, into current: [String], trustsSongs: Bool = true) -> Settled {
+        var result = Settled(songIDs: current)
+        // The songs this run has settled, by place: one copy never answers for two arrivals.
+        var settled = current.map { _ in false }
+        var group = original
         var positions = missingPositions(group)
         for arrival in arrivals.sorted(by: { $0.position < $1.position }) {
             let entry = group.entries.first { $0.id == arrival.entryID }
                 ?? MissingEntry(id: arrival.entryID, title: "", artist: "", position: arrival.position)
-            let index = slot(of: entry, missingPositions: positions, firstIndex: firstIndexes(songs), count: songs.count)
-            songs.insert(arrival.songID, at: index)
+            let place = slot(of: entry, missingPositions: positions, firstIndex: firstIndexes(result.songIDs), count: result.songIDs.count)
+            if trustsSongs, let there = standing(arrival.songID, entry: entry, at: place, group: group, original: original, missingPositions: positions, in: result.songIDs, settled: settled) {
+                settled[there] = true
+                result.alreadyThere.append(arrival)
+            } else {
+                result.songIDs.insert(arrival.songID, at: place)
+                settled.insert(true, at: place)
+                result.added.append(arrival)
+            }
             if let taken = positions.firstIndex(of: arrival.position) { positions.remove(at: taken) }
             group.moveAnchors(past: entry, to: arrival.songID)
         }
-        return songs
+        return result
+    }
+
+    /// Whether the song already stands at the entry's place in the playlist.
+    static func isThere(_ songID: String, entry: MissingEntry, group: MissingGroup, in songIDs: [String]) -> Bool {
+        let positions = missingPositions(group)
+        let place = slot(of: entry, missingPositions: positions, firstIndex: firstIndexes(songIDs), count: songIDs.count)
+        return standing(songID, entry: entry, at: place, group: group, original: group, missingPositions: positions, in: songIDs, settled: songIDs.map { _ in false }) != nil
+    }
+
+    /// Where the song stands at the entry's place already, if it does: right there, or after at most as
+    /// many songs as are still remembered for just before it (another device may have added those, under
+    /// IDs this list doesn't know). Never a song that a later entry stands after, nor past one: that is
+    /// the source's own song, so a playlist that holds a song twice keeps both. Anywhere else in the
+    /// playlist it is another copy (added by hand, or the source's other one) and doesn't count.
+    private static func standing(
+        _ songID: String, entry: MissingEntry, at place: Int, group: MissingGroup, original: MissingGroup,
+        missingPositions: [Int], in songIDs: [String], settled: [Bool]
+    ) -> Int? {
+        let isAnchored = switch entry.anchor {
+        case .start: true
+        case .after(let id): songIDs.contains(id)
+        case nil: false
+        }
+        let before = isAnchored
+            ? group.entries.filter { $0.anchor == entry.anchor && $0.position < entry.position }.count
+            : missingPositions.filter { $0 < entry.position }.count
+        let own = original.entries.first { $0.id == entry.id }?.anchor
+        let known = Set(original.entries.compactMap { later -> String? in
+            guard later.position > entry.position, later.anchor != own, case .after(let id)? = later.anchor else { return nil }
+            return id
+        })
+        for index in place..<max(place, min(place + before + 1, songIDs.count)) {
+            if known.contains(songIDs[index]) || settled[index] { return nil }
+            if songIDs[index] == songID { return index }
+        }
+        return nil
     }
 
     /// The number of the playlist's songs that come before the entry.
@@ -155,6 +212,13 @@ public enum MissingAdding {
         var placed = songIDs
         placed.insert(arrival.foundID, at: index)
         return (placed, index)
+    }
+
+    /// Whether the arrival already stands at its place in the page's songs (N109): it is only taken off
+    /// the list then, not added again.
+    public static func isThere(_ arrival: Arrival, group: MissingGroup, in songIDs: [String]) -> Bool {
+        let entry = group.entries.first { $0.id == arrival.entry.id } ?? arrival.entry
+        return MissingPlacement.isThere(arrival.foundID, entry: entry, group: group, in: songIDs)
     }
 
     /// Writes the playlist with it in place. On success the caller takes the entry off the list

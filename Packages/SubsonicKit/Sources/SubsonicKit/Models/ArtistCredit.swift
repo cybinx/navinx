@@ -35,7 +35,7 @@ extension ArtistCredit {
     /// "featuring", "feat." "ft." "and", "x", "with" (any case) only between two names, with
     /// spaces on both sides.
     ///
-    /// D12 (the user, 2026-11-05) fixed two quirks of the Flutter rule, which matched words
+    /// D12 fixed two quirks of the Flutter rule, which matched words
     /// anywhere: "feat" inside "Featuring" ("A Featuring B" → "A", "uring B") and a name's own
     /// "X" or leading "With" ("X & Y" → "Y", "With Confidence" → "Confidence").
     private static let separator = try! NSRegularExpression(

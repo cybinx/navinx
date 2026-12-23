@@ -1,3 +1,4 @@
+@testable import AppCore
 import Foundation
 import PlaybackKit
 import SubsonicKit
@@ -49,7 +50,7 @@ import UIKit
         try #require(UserDefaults(suiteName: "AppearanceTests-\(UUID().uuidString)"))
     }
 
-    /// Red since N84 (D331; purple from C54, D193); a purple chosen before stays purple.
+    /// Red again since M9 and N84 (D334, D351; purple from C54, D193); a purple chosen before stays purple.
     @Test func systemAndRedByDefault() throws {
         let model = AppearanceModel(defaults: try defaults())
         #expect(model.theme == .system)
